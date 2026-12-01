@@ -14,6 +14,9 @@ import {
 } from "@/hooks/use-chat-history"
 import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
+import remarkMath from "remark-math"
+import rehypeKatex from "rehype-katex"
+import "katex/dist/katex.min.css"
 
 /**
  * Message component props
@@ -72,7 +75,10 @@ function ThinkingDisplay({ thinking }: { thinking: string }) {
       {isExpanded && (
         <div className="px-3 pb-3 pt-1">
           <div className="prose prose-sm dark:prose-invert max-w-full prose-p:my-1 text-muted-foreground">
-            <ReactMarkdown remarkPlugins={[remarkGfm]}>
+            <ReactMarkdown
+              remarkPlugins={[remarkGfm, remarkMath]}
+              rehypePlugins={[rehypeKatex]}
+            >
               {thinking}
             </ReactMarkdown>
           </div>
@@ -193,7 +199,8 @@ function ChatMarkdown({ content }: { content: string }) {
   return (
     <div className="prose prose-sm dark:prose-invert max-w-none prose-p:my-1 prose-pre:my-2 prose-pre:p-0 prose-pre:bg-transparent break-words [&_.katex-display]:overflow-x-auto [&_.katex-display]:py-1">
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
+        remarkPlugins={[remarkGfm, remarkMath]}
+        rehypePlugins={[rehypeKatex]}
         components={{
           pre: ({ children }) => (
             <pre
