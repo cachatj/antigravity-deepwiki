@@ -17,6 +17,7 @@ public static class AdminToolsEndpoints
         MapMcpEndpoints(toolsGroup);
         MapSkillEndpoints(toolsGroup);
         MapModelEndpoints(toolsGroup);
+        MapLmStudioEndpoints(toolsGroup);
 
         return group;
     }
@@ -201,5 +202,34 @@ public static class AdminToolsEndpoints
             return result ? Results.Ok(new { success = true })
                 : Results.NotFound(new { success = false });
         }).WithName("AdminDeleteModel");
+
+        modelGroup.MapPost("/test-connection", async (
+            [FromBody] ModelConnectionTestRequest request,
+            [FromServices] IAdminToolsService toolsService,
+            CancellationToken cancellationToken) =>
+        {
+            var result = await toolsService.TestModelConnectionAsync(request, cancellationToken);
+            return Results.Ok(new { success = true, data = result });
+        }).WithName("AdminTestModelConnection");
+    }
+
+    private static void MapLmStudioEndpoints(RouteGroupBuilder group)
+    {
+        var lmStudioGroup = group.MapGroup("/lmstudio");
+
+        lmStudioGroup.MapGet("/models", async (
+            [FromQuery] string? endpoint,
+            [FromServices] IAdminToolsService toolsService,
+            CancellationToken cancellationToken) =>
+        {
+            var result = await toolsService.TestModelConnectionAsync(
+                new ModelConnectionTestRequest
+                {
+                    Provider = "LMStudio",
+                    Endpoint = endpoint
+                },
+                cancellationToken);
+            return Results.Ok(new { success = true, data = result });
+        }).WithName("AdminGetLmStudioModels");
     }
 }

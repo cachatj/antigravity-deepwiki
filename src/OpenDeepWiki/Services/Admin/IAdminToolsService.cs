@@ -27,4 +27,7 @@ public interface IAdminToolsService
     Task<ModelConfigDto> CreateModelConfigAsync(ModelConfigRequest request);
     Task<bool> UpdateModelConfigAsync(string id, ModelConfigRequest request);
     Task<bool> DeleteModelConfigAsync(string id);
+    Task<ModelConnectionTestResult> TestModelConnectionAsync(
+        ModelConnectionTestRequest request,
+        CancellationToken cancellationToken = default);
 }

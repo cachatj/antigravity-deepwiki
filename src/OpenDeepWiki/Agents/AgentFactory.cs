@@ -15,7 +15,8 @@ namespace OpenDeepWiki.Agents
         AzureOpenAI,
         OpenAIResponses,
         Anthropic,
-        Gemini
+        Gemini,
+        LMStudio
     }
 
     public class AiRequestOptions
@@ -48,7 +49,12 @@ namespace OpenDeepWiki.Agents
 
     public class AgentFactory(IOptions<AiRequestOptions> options)
     {
-        private const string DefaultEndpoint = "https://api.routin.ai/v1";
+        public const string DefaultOpenAiEndpoint = "https://api.openai.com/v1";
+        public const string DefaultLmStudioEndpoint = "http://127.0.0.1:1234/v1";
+        public const string DefaultLmStudioModel = "google/gemma-4-e4b";
+        public const string DefaultLmStudioApiKey = "lm-studio";
+        public const string DefaultGeminiModel = "gemini-2.5-flash";
+
         private readonly AiRequestOptions? _options = options?.Value;
 
         /// <summary>
@@ -63,28 +69,88 @@ namespace OpenDeepWiki.Agents
             };
         }
 
+        /// <summary>
+        /// Normalizes an LM Studio endpoint URL, defaulting to http://127.0.0.1:1234/v1
+        /// and ensuring the /v1 path suffix is present.
+        /// </summary>
+        public static string NormalizeLmStudioEndpoint(string? endpoint)
+        {
+            if (string.IsNullOrWhiteSpace(endpoint))
+            {
+                return DefaultLmStudioEndpoint;
+            }
+
+            var trimmed = endpoint.Trim().TrimEnd('/');
+            if (trimmed.EndsWith("/v1", StringComparison.OrdinalIgnoreCase))
+            {
+                return trimmed;
+            }
+
+            return $"{trimmed}/v1";
+        }
+
+        /// <summary>
+        /// Resolves the model identifier for a given provider, applying provider defaults when empty.
+        /// </summary>
+        public static string ResolveModel(string? model, AiRequestType requestType)
+        {
+            if (!string.IsNullOrWhiteSpace(model))
+            {
+                return model.Trim();
+            }
+
+            return requestType switch
+            {
+                AiRequestType.LMStudio => DefaultLmStudioModel,
+                AiRequestType.Gemini => DefaultGeminiModel,
+                _ => model ?? string.Empty
+            };
+        }
+
         public static IChatClient CreateChatClientInternal(
             string model,
             AiRequestOptions options)
         {
             var option = ResolveOptions(options, true);
             var httpClient = CreateHttpClient();
+            var requestType = option.RequestType ?? AiRequestType.OpenAI;
 
-            if (option.RequestType == AiRequestType.Gemini)
+            if (requestType == AiRequestType.Gemini)
             {
-                var modelToUse = string.IsNullOrEmpty(model) ? "gemini-3.8-flash" : model;
+                var modelToUse = ResolveModel(model, AiRequestType.Gemini);
                 var geminiClient = new Google.GenAI.Client(apiKey: option.ApiKey ?? string.Empty);
                 return new GeminiChatClient(geminiClient, modelToUse);
             }
 
-            if (option.RequestType == AiRequestType.OpenAI || 
-                option.RequestType == AiRequestType.Anthropic ||
-                option.RequestType == AiRequestType.AzureOpenAI)
+            if (requestType == AiRequestType.LMStudio)
+            {
+                var modelToUse = ResolveModel(model, AiRequestType.LMStudio);
+                var endpoint = NormalizeLmStudioEndpoint(option.Endpoint);
+                var apiKey = string.IsNullOrWhiteSpace(option.ApiKey)
+                    ? DefaultLmStudioApiKey
+                    : option.ApiKey;
+
+                var lmStudioOptions = new OpenAIClientOptions
+                {
+                    Endpoint = new Uri(endpoint),
+                    Transport = new System.ClientModel.Primitives.HttpClientPipelineTransport(httpClient)
+                };
+
+                var lmStudioClient = new OpenAIClient(
+                    new ApiKeyCredential(apiKey),
+                    lmStudioOptions);
+
+                return lmStudioClient.GetChatClient(modelToUse).AsIChatClient();
+            }
+
+            if (requestType == AiRequestType.OpenAI ||
+                requestType == AiRequestType.Anthropic ||
+                requestType == AiRequestType.AzureOpenAI)
             {
                 // All OpenAI-compatible providers (including Anthropic via compat endpoint)
-                var clientOptions = new OpenAIClientOptions()
+                var clientOptions = new OpenAIClientOptions
                 {
-                    Endpoint = new Uri(option.Endpoint ?? DefaultEndpoint),
+                    Endpoint = new Uri(option.Endpoint ?? DefaultOpenAiEndpoint),
                     Transport = new System.ClientModel.Primitives.HttpClientPipelineTransport(httpClient)
                 };
 
@@ -96,9 +162,9 @@ namespace OpenDeepWiki.Agents
             }
 
             // Fallback: use OpenAI-compatible endpoint
-            var fallbackOptions = new OpenAIClientOptions()
+            var fallbackOptions = new OpenAIClientOptions
             {
-                Endpoint = new Uri(option.Endpoint ?? DefaultEndpoint),
+                Endpoint = new Uri(option.Endpoint ?? DefaultOpenAiEndpoint),
                 Transport = new System.ClientModel.Primitives.HttpClientPipelineTransport(httpClient)
             };
 
@@ -109,16 +175,55 @@ namespace OpenDeepWiki.Agents
             return fallbackClient.GetChatClient(model).AsIChatClient();
         }
 
-        private static AiRequestOptions ResolveOptions(
+        public static AiRequestOptions ResolveOptions(
             AiRequestOptions? options,
             bool allowEnvironmentFallback)
         {
+            var explicitRequestType = options?.RequestType;
             var resolved = new AiRequestOptions
             {
                 ApiKey = options?.ApiKey,
                 Endpoint = options?.Endpoint,
-                RequestType = options?.RequestType
+                RequestType = explicitRequestType
             };
+
+            if (allowEnvironmentFallback && !resolved.RequestType.HasValue)
+            {
+                resolved.RequestType = TryParseRequestType(Environment.GetEnvironmentVariable("CHAT_REQUEST_TYPE"));
+            }
+
+            if (!resolved.RequestType.HasValue)
+            {
+                resolved.RequestType = AiRequestType.OpenAI;
+            }
+
+            if (resolved.RequestType == AiRequestType.LMStudio)
+            {
+                if (allowEnvironmentFallback)
+                {
+                    if (string.IsNullOrWhiteSpace(resolved.Endpoint))
+                    {
+                        var envEndpoint = !explicitRequestType.HasValue
+                            ? Environment.GetEnvironmentVariable("ENDPOINT")
+                            : null;
+                        resolved.Endpoint = !string.IsNullOrWhiteSpace(envEndpoint)
+                            ? envEndpoint
+                            : Environment.GetEnvironmentVariable("LMSTUDIO_ENDPOINT");
+                    }
+
+                    if (string.IsNullOrWhiteSpace(resolved.ApiKey) && !explicitRequestType.HasValue)
+                    {
+                        resolved.ApiKey = Environment.GetEnvironmentVariable("CHAT_API_KEY");
+                    }
+                }
+
+                resolved.Endpoint = NormalizeLmStudioEndpoint(resolved.Endpoint);
+                resolved.ApiKey = string.IsNullOrWhiteSpace(resolved.ApiKey)
+                    ? DefaultLmStudioApiKey
+                    : resolved.ApiKey.Trim();
+
+                return resolved;
+            }
 
             if (allowEnvironmentFallback)
             {
@@ -131,36 +236,44 @@ namespace OpenDeepWiki.Agents
                 {
                     resolved.Endpoint = Environment.GetEnvironmentVariable("ENDPOINT");
                 }
-
-                if (!resolved.RequestType.HasValue)
-                {
-                    resolved.RequestType = TryParseRequestType(Environment.GetEnvironmentVariable("CHAT_REQUEST_TYPE"));
-                }
             }
 
             if (string.IsNullOrWhiteSpace(resolved.Endpoint))
             {
-                resolved.Endpoint = DefaultEndpoint;
-            }
-
-            if (!resolved.RequestType.HasValue)
-            {
-                resolved.RequestType = AiRequestType.OpenAI;
+                resolved.Endpoint = DefaultOpenAiEndpoint;
             }
 
             return resolved;
         }
 
-        private static AiRequestType? TryParseRequestType(string? requestType)
+        public static AiRequestType? TryParseRequestType(string? requestType)
         {
             if (string.IsNullOrWhiteSpace(requestType))
             {
                 return null;
             }
 
-            return Enum.TryParse<AiRequestType>(requestType, true, out var parsed)
-                ? parsed
-                : null;
+            var trimmed = requestType.Trim();
+            if (Enum.TryParse<AiRequestType>(trimmed, true, out var parsed))
+            {
+                return parsed;
+            }
+
+            var normalized = trimmed
+                .Replace("-", string.Empty, StringComparison.Ordinal)
+                .Replace("_", string.Empty, StringComparison.Ordinal)
+                .Replace(" ", string.Empty, StringComparison.Ordinal);
+
+            if (Enum.TryParse<AiRequestType>(normalized, true, out parsed))
+            {
+                return parsed;
+            }
+
+            return normalized.ToLowerInvariant() switch
+            {
+                "google" => AiRequestType.Gemini,
+                _ => null
+            };
         }
 
         /// <summary>

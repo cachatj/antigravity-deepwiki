@@ -1,6 +1,10 @@
 using System.IO.Compression;
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
+using OpenDeepWiki.Agents;
 using OpenDeepWiki.EFCore;
 using OpenDeepWiki.Entities;
 using OpenDeepWiki.Entities.Tools;
@@ -14,12 +18,18 @@ public class AdminToolsService : IAdminToolsService
 {
     private readonly IContext _context;
     private readonly ILogger<AdminToolsService> _logger;
+    private readonly IHttpClientFactory? _httpClientFactory;
     private readonly string _skillsBasePath;
 
-    public AdminToolsService(IContext context, ILogger<AdminToolsService> logger, IConfiguration configuration)
+    public AdminToolsService(
+        IContext context,
+        ILogger<AdminToolsService> logger,
+        IConfiguration configuration,
+        IHttpClientFactory? httpClientFactory = null)
     {
         _context = context;
         _logger = logger;
+        _httpClientFactory = httpClientFactory;
         _skillsBasePath = configuration["Skills:BasePath"] ?? Path.Combine(AppContext.BaseDirectory, "skills");
         if (!Directory.Exists(_skillsBasePath)) Directory.CreateDirectory(_skillsBasePath);
     }
@@ -300,11 +310,33 @@ public class AdminToolsService : IAdminToolsService
 
     public async Task<ModelConfigDto> CreateModelConfigAsync(ModelConfigRequest request)
     {
+        var parsedProvider = AgentFactory.TryParseRequestType(request.Provider);
+        var isLmStudio = parsedProvider == AiRequestType.LMStudio;
+        var provider = isLmStudio ? nameof(AiRequestType.LMStudio) : request.Provider;
+        var endpoint = isLmStudio
+            ? AgentFactory.NormalizeLmStudioEndpoint(request.Endpoint)
+            : string.IsNullOrWhiteSpace(request.Endpoint) ? null : request.Endpoint.Trim();
+        var modelId = isLmStudio
+            ? AgentFactory.ResolveModel(request.ModelId, AiRequestType.LMStudio)
+            : request.ModelId;
+        var apiKey = string.IsNullOrWhiteSpace(request.ApiKey) ? null : request.ApiKey.Trim();
+
+        if (request.IsDefault)
+        {
+            await ClearDefaultModelConfigsAsync(excludeId: null);
+        }
+
         var config = new ModelConfig
         {
-            Id = Guid.NewGuid().ToString(), Name = request.Name, Provider = request.Provider,
-            ModelId = request.ModelId, Endpoint = request.Endpoint, ApiKey = request.ApiKey,
-            IsDefault = request.IsDefault, IsActive = request.IsActive, Description = request.Description,
+            Id = Guid.NewGuid().ToString(),
+            Name = request.Name,
+            Provider = provider,
+            ModelId = modelId,
+            Endpoint = endpoint,
+            ApiKey = apiKey,
+            IsDefault = request.IsDefault,
+            IsActive = request.IsActive,
+            Description = request.Description,
             CreatedAt = DateTime.UtcNow
         };
         _context.ModelConfigs.Add(config);
@@ -322,11 +354,68 @@ public class AdminToolsService : IAdminToolsService
     {
         var config = await _context.ModelConfigs.FirstOrDefaultAsync(m => m.Id == id && !m.IsDeleted);
         if (config == null) return false;
-        config.Name = request.Name; config.Provider = request.Provider; config.ModelId = request.ModelId;
-        config.Endpoint = request.Endpoint;
-        if (request.ApiKey != null) config.ApiKey = request.ApiKey;
-        config.IsDefault = request.IsDefault; config.IsActive = request.IsActive;
-        config.Description = request.Description; config.UpdatedAt = DateTime.UtcNow;
+
+        if (!string.IsNullOrWhiteSpace(request.Name))
+        {
+            config.Name = request.Name;
+        }
+
+        var effectiveProviderInput = !string.IsNullOrWhiteSpace(request.Provider)
+            ? request.Provider
+            : config.Provider;
+        var isLmStudio = AgentFactory.TryParseRequestType(effectiveProviderInput) == AiRequestType.LMStudio;
+
+        if (!string.IsNullOrWhiteSpace(request.Provider))
+        {
+            config.Provider = isLmStudio ? nameof(AiRequestType.LMStudio) : request.Provider;
+        }
+
+        if (!string.IsNullOrWhiteSpace(request.ModelId))
+        {
+            config.ModelId = request.ModelId.Trim();
+        }
+        else if (isLmStudio && string.IsNullOrWhiteSpace(config.ModelId))
+        {
+            config.ModelId = AgentFactory.DefaultLmStudioModel;
+        }
+
+        if (isLmStudio)
+        {
+            if (request.Endpoint != null || string.IsNullOrWhiteSpace(config.Endpoint))
+            {
+                config.Endpoint = AgentFactory.NormalizeLmStudioEndpoint(request.Endpoint ?? config.Endpoint);
+            }
+
+            if (!string.IsNullOrWhiteSpace(request.ApiKey))
+            {
+                config.ApiKey = request.ApiKey.Trim();
+            }
+        }
+        else
+        {
+            if (request.Endpoint != null)
+            {
+                config.Endpoint = string.IsNullOrWhiteSpace(request.Endpoint) ? null : request.Endpoint.Trim();
+            }
+
+            if (!string.IsNullOrEmpty(request.ApiKey))
+            {
+                config.ApiKey = request.ApiKey.Trim();
+            }
+        }
+
+        if (request.IsDefault && !config.IsDefault)
+        {
+            await ClearDefaultModelConfigsAsync(excludeId: id);
+        }
+
+        config.IsDefault = request.IsDefault;
+        config.IsActive = request.IsActive;
+        if (request.Description != null)
+        {
+            config.Description = request.Description;
+        }
+        config.UpdatedAt = DateTime.UtcNow;
         await _context.SaveChangesAsync();
         return true;
     }
@@ -338,6 +427,194 @@ public class AdminToolsService : IAdminToolsService
         config.IsDeleted = true; config.UpdatedAt = DateTime.UtcNow;
         await _context.SaveChangesAsync();
         return true;
+    }
+
+    public async Task<ModelConnectionTestResult> TestModelConnectionAsync(
+        ModelConnectionTestRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var providerType = AgentFactory.TryParseRequestType(request.Provider);
+        var isLmStudio = providerType == AiRequestType.LMStudio;
+
+        var normalizedEndpoint = isLmStudio
+            ? AgentFactory.NormalizeLmStudioEndpoint(request.Endpoint)
+            : string.IsNullOrWhiteSpace(request.Endpoint)
+                ? AgentFactory.DefaultOpenAiEndpoint
+                : request.Endpoint.Trim().TrimEnd('/');
+
+        if (!Uri.TryCreate(normalizedEndpoint, UriKind.Absolute, out var baseUri) ||
+            (baseUri.Scheme != Uri.UriSchemeHttp && baseUri.Scheme != Uri.UriSchemeHttps))
+        {
+            return new ModelConnectionTestResult
+            {
+                Connected = false,
+                Endpoint = normalizedEndpoint,
+                Message = "Invalid endpoint URL. Please provide an absolute http:// or https:// URL."
+            };
+        }
+
+        var modelsUrl = $"{normalizedEndpoint.TrimEnd('/')}/models";
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeoutCts.CancelAfter(TimeSpan.FromSeconds(10));
+
+        HttpClient? disposableClient = null;
+        try
+        {
+            var httpClient = _httpClientFactory != null
+                ? _httpClientFactory.CreateClient()
+                : (disposableClient = new HttpClient());
+
+            using var httpRequest = new HttpRequestMessage(HttpMethod.Get, modelsUrl);
+            httpRequest.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+            if (!string.IsNullOrWhiteSpace(request.ApiKey))
+            {
+                httpRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", request.ApiKey.Trim());
+            }
+
+            using var response = await httpClient.SendAsync(httpRequest, timeoutCts.Token);
+            if (!response.IsSuccessStatusCode)
+            {
+                var statusMessage = response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden
+                    ? isLmStudio
+                        ? "Authentication required (HTTP 401/403). Provide an API key or disable authentication in LM Studio."
+                        : "Authentication failed (HTTP 401/403). Verify your API key."
+                    : $"Endpoint returned HTTP {(int)response.StatusCode} ({response.ReasonPhrase}).";
+
+                return new ModelConnectionTestResult
+                {
+                    Connected = false,
+                    Endpoint = normalizedEndpoint,
+                    Message = statusMessage
+                };
+            }
+
+            var content = await response.Content.ReadAsStringAsync(timeoutCts.Token);
+            var models = ParseModelIdsFromJson(content);
+
+            return new ModelConnectionTestResult
+            {
+                Connected = true,
+                Endpoint = normalizedEndpoint,
+                Models = models,
+                Message = models.Count > 0
+                    ? $"Connected successfully. Found {models.Count} model(s)."
+                    : "Connected successfully, but no models are currently loaded."
+            };
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return new ModelConnectionTestResult
+            {
+                Connected = false,
+                Endpoint = normalizedEndpoint,
+                Message = $"Connection timed out after 10 seconds contacting {modelsUrl}."
+            };
+        }
+        catch (HttpRequestException ex)
+        {
+            var hint = isLmStudio && (baseUri.IsLoopback || baseUri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase))
+                ? " Ensure LM Studio Local Server is running (or use http://host.docker.internal:1234/v1 when running in Docker)."
+                : isLmStudio
+                    ? " Ensure LM Studio Local Server is running and reachable from this host."
+                    : string.Empty;
+
+            return new ModelConnectionTestResult
+            {
+                Connected = false,
+                Endpoint = normalizedEndpoint,
+                Message = $"Could not reach {normalizedEndpoint}: {ex.Message}.{hint}"
+            };
+        }
+        catch (JsonException ex)
+        {
+            return new ModelConnectionTestResult
+            {
+                Connected = false,
+                Endpoint = normalizedEndpoint,
+                Message = $"Endpoint responded, but returned invalid JSON: {ex.Message}"
+            };
+        }
+        finally
+        {
+            disposableClient?.Dispose();
+        }
+    }
+
+    private async Task ClearDefaultModelConfigsAsync(string? excludeId)
+    {
+        var currentDefaults = await _context.ModelConfigs
+            .Where(m => !m.IsDeleted && m.IsDefault && (excludeId == null || m.Id != excludeId))
+            .ToListAsync();
+
+        foreach (var existing in currentDefaults)
+        {
+            existing.IsDefault = false;
+            existing.UpdatedAt = DateTime.UtcNow;
+        }
+    }
+
+    internal static List<string> ParseModelIdsFromJson(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            return new List<string>();
+        }
+
+        using var document = JsonDocument.Parse(json);
+        var root = document.RootElement;
+        var models = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        if (root.ValueKind == JsonValueKind.Object)
+        {
+            if (root.TryGetProperty("data", out var dataElement) && dataElement.ValueKind == JsonValueKind.Array)
+            {
+                CollectModelIds(dataElement, models);
+            }
+            else if (root.TryGetProperty("models", out var modelsElement) && modelsElement.ValueKind == JsonValueKind.Array)
+            {
+                CollectModelIds(modelsElement, models);
+            }
+        }
+        else if (root.ValueKind == JsonValueKind.Array)
+        {
+            CollectModelIds(root, models);
+        }
+
+        return models.OrderBy(id => id, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    private static void CollectModelIds(JsonElement arrayElement, HashSet<string> target)
+    {
+        foreach (var item in arrayElement.EnumerateArray())
+        {
+            if (item.ValueKind == JsonValueKind.String)
+            {
+                var value = item.GetString();
+                if (!string.IsNullOrWhiteSpace(value))
+                {
+                    target.Add(value.Trim());
+                }
+            }
+            else if (item.ValueKind == JsonValueKind.Object)
+            {
+                if (item.TryGetProperty("id", out var idElement) && idElement.ValueKind == JsonValueKind.String)
+                {
+                    var id = idElement.GetString();
+                    if (!string.IsNullOrWhiteSpace(id))
+                    {
+                        target.Add(id.Trim());
+                    }
+                }
+                else if (item.TryGetProperty("name", out var nameElement) && nameElement.ValueKind == JsonValueKind.String)
+                {
+                    var name = nameElement.GetString();
+                    if (!string.IsNullOrWhiteSpace(name))
+                    {
+                        target.Add(name.Trim());
+                    }
+                }
+            }
+        }
     }
 
     private static string? FindSkillMd(string directory)

@@ -21,15 +21,15 @@ public static class SystemSettingDefaults
         ("WIKI_CATALOG_MODEL", "ai", "AI model used for catalog generation"),
         ("WIKI_CATALOG_ENDPOINT", "ai", "Catalog generation API endpoint"),
         ("WIKI_CATALOG_API_KEY", "ai", "Catalog generation API key"),
-        ("WIKI_CATALOG_REQUEST_TYPE", "ai", "Catalog generation request type"),
+        ("WIKI_CATALOG_REQUEST_TYPE", "ai", "Catalog generation request type (OpenAI, OpenAIResponses, Anthropic, AzureOpenAI, Gemini, LMStudio)"),
         ("WIKI_CONTENT_MODEL", "ai", "AI model used for content generation"),
         ("WIKI_CONTENT_ENDPOINT", "ai", "Content generation API endpoint"),
         ("WIKI_CONTENT_API_KEY", "ai", "Content generation API key"),
-        ("WIKI_CONTENT_REQUEST_TYPE", "ai", "Content generation request type"),
+        ("WIKI_CONTENT_REQUEST_TYPE", "ai", "Content generation request type (OpenAI, OpenAIResponses, Anthropic, AzureOpenAI, Gemini, LMStudio)"),
         ("WIKI_TRANSLATION_MODEL", "ai", "AI model used for translation"),
         ("WIKI_TRANSLATION_ENDPOINT", "ai", "Translation API endpoint"),
         ("WIKI_TRANSLATION_API_KEY", "ai", "Translation API key"),
-        ("WIKI_TRANSLATION_REQUEST_TYPE", "ai", "Translation request type"),
+        ("WIKI_TRANSLATION_REQUEST_TYPE", "ai", "Translation request type (OpenAI, OpenAIResponses, Anthropic, AzureOpenAI, Gemini, LMStudio)"),
         ("WIKI_LANGUAGES", "ai", "Supported languages (comma-separated)"),
         ("WIKI_PARALLEL_COUNT", "ai", "Number of documents generated in parallel"),
         ("WIKI_MAX_OUTPUT_TOKENS", "ai", "Maximum output token count"),
@@ -137,6 +137,16 @@ public static class SystemSettingDefaults
         }
     }
 
+    private static string? NormalizeDefaultModel(string? model)
+    {
+        if (string.Equals(model, "gemini-3.8-flash", StringComparison.OrdinalIgnoreCase))
+        {
+            return AgentFactory.DefaultGeminiModel;
+        }
+
+        return model;
+    }
+
     /// <summary>
     /// Get the default value (as a string) from WikiGeneratorOptions
     /// </summary>
@@ -144,15 +154,15 @@ public static class SystemSettingDefaults
     {
         return key switch
         {
-            "WIKI_CATALOG_MODEL" => options.CatalogModel,
+            "WIKI_CATALOG_MODEL" => NormalizeDefaultModel(options.CatalogModel),
             "WIKI_CATALOG_ENDPOINT" => options.CatalogEndpoint,
             "WIKI_CATALOG_API_KEY" => options.CatalogApiKey,
             "WIKI_CATALOG_REQUEST_TYPE" => options.CatalogRequestType?.ToString(),
-            "WIKI_CONTENT_MODEL" => options.ContentModel,
+            "WIKI_CONTENT_MODEL" => NormalizeDefaultModel(options.ContentModel),
             "WIKI_CONTENT_ENDPOINT" => options.ContentEndpoint,
             "WIKI_CONTENT_API_KEY" => options.ContentApiKey,
             "WIKI_CONTENT_REQUEST_TYPE" => options.ContentRequestType?.ToString(),
-            "WIKI_TRANSLATION_MODEL" => options.TranslationModel,
+            "WIKI_TRANSLATION_MODEL" => NormalizeDefaultModel(options.TranslationModel),
             "WIKI_TRANSLATION_ENDPOINT" => options.TranslationEndpoint,
             "WIKI_TRANSLATION_API_KEY" => options.TranslationApiKey,
             "WIKI_TRANSLATION_REQUEST_TYPE" => options.TranslationRequestType?.ToString(),
@@ -187,7 +197,7 @@ public static class SystemSettingDefaults
             case "WIKI_CATALOG_API_KEY":
                 options.CatalogApiKey = value;
                 break;
-            case "WIKI_CATALOG_REQUEST_TYPE" when Enum.TryParse<AiRequestType>(value, true, out var catalogType):
+            case "WIKI_CATALOG_REQUEST_TYPE" when AgentFactory.TryParseRequestType(value) is { } catalogType:
                 options.CatalogRequestType = catalogType;
                 break;
             case "WIKI_CONTENT_MODEL":
@@ -199,7 +209,7 @@ public static class SystemSettingDefaults
             case "WIKI_CONTENT_API_KEY":
                 options.ContentApiKey = value;
                 break;
-            case "WIKI_CONTENT_REQUEST_TYPE" when Enum.TryParse<AiRequestType>(value, true, out var contentType):
+            case "WIKI_CONTENT_REQUEST_TYPE" when AgentFactory.TryParseRequestType(value) is { } contentType:
                 options.ContentRequestType = contentType;
                 break;
             case "WIKI_TRANSLATION_MODEL":
@@ -211,7 +221,7 @@ public static class SystemSettingDefaults
             case "WIKI_TRANSLATION_API_KEY":
                 options.TranslationApiKey = value;
                 break;
-            case "WIKI_TRANSLATION_REQUEST_TYPE" when Enum.TryParse<AiRequestType>(value, true, out var translationType):
+            case "WIKI_TRANSLATION_REQUEST_TYPE" when AgentFactory.TryParseRequestType(value) is { } translationType:
                 options.TranslationRequestType = translationType;
                 break;
             case "WIKI_LANGUAGES":

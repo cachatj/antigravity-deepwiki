@@ -4,6 +4,12 @@
     build:
       context: .
       dockerfile: src/OpenDeepWiki/Dockerfile
+      # Optional: install custom CA certificates (.crt/.pem) from ./certs during Docker build
+      # args:
+      #   CUSTOM_CERT_DIR: certs
+    extra_hosts:
+      # Allows the container to reach LM Studio running on the host machine
+      - "host.docker.internal:host-gateway"
     ports:
       - "8080:8080"
     restart: unless-stopped
@@ -38,14 +44,32 @@
       - CHAT_REQUEST_TYPE=Anthropic
 
       # Wiki generator config — Catalog generation (Gemini)
-      - WIKI_CATALOG_MODEL=gemini-3.8-flash
+      - WIKI_CATALOG_MODEL=gemini-2.5-flash
       - WIKI_CATALOG_API_KEY=${GOOGLE_API_KEY}
       - WIKI_CATALOG_REQUEST_TYPE=Gemini
 
       # Wiki generator config — Content generation (Gemini)
-      - WIKI_CONTENT_MODEL=gemini-3.8-flash
+      - WIKI_CONTENT_MODEL=gemini-2.5-flash
       - WIKI_CONTENT_API_KEY=${GOOGLE_API_KEY}
       - WIKI_CONTENT_REQUEST_TYPE=Gemini
+
+      # -----------------------------------------------------------------------
+      # Optional: Local LM Studio configuration (replace the AI blocks above)
+      # Inside Docker, use http://host.docker.internal:1234/v1
+      # For local dev outside Docker, use http://127.0.0.1:1234/v1
+      # LM Studio authentication is OFF by default, so API keys can be empty.
+      # -----------------------------------------------------------------------
+      # - CHAT_REQUEST_TYPE=LMStudio
+      # - ENDPOINT=http://host.docker.internal:1234/v1
+      # - CHAT_API_KEY=
+      # - WIKI_CATALOG_REQUEST_TYPE=LMStudio
+      # - WIKI_CATALOG_ENDPOINT=http://host.docker.internal:1234/v1
+      # - WIKI_CATALOG_MODEL=google/gemma-4-e4b
+      # - WIKI_CATALOG_API_KEY=
+      # - WIKI_CONTENT_REQUEST_TYPE=LMStudio
+      # - WIKI_CONTENT_ENDPOINT=http://host.docker.internal:1234/v1
+      # - WIKI_CONTENT_MODEL=google/gemma-4-e4b
+      # - WIKI_CONTENT_API_KEY=
 
       # Wiki parallel generation count (default: 5)
       # Gemini paid tier 2 allows ~3M input tokens/min; 10 parallel agents blew through it.
