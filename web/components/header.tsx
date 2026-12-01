@@ -13,7 +13,6 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { useRouter } from "next/navigation";
 import { ThemeToggle } from "@/components/theme-toggle";
-import { LanguageToggle } from "@/components/language-toggle";
 import { HeaderSearchBox } from "@/components/header-search-box";
 import { useTranslations } from "@/hooks/use-translations";
 import { useAuth } from "@/contexts/auth-context";
@@ -73,7 +72,6 @@ export function Header({ title, currentWeekday, searchBox }: HeaderProps) {
         )}
 
         <div className="flex items-center gap-1">
-          <LanguageToggle />
           <ThemeToggle />
         </div>
 

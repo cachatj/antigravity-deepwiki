@@ -15,7 +15,6 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { useRouter } from "next/navigation";
 import { ThemeToggle } from "@/components/theme-toggle";
-import { LanguageToggle } from "@/components/language-toggle";
 import { useTranslations } from "@/hooks/use-translations";
 import { useAuth } from "@/contexts/auth-context";
 import { Loader2 } from "lucide-react";
@@ -53,7 +52,6 @@ export function HeaderWithI18n({ title, currentTime }: HeaderProps) {
         </span>
 
         <div className="flex items-center gap-1">
-          <LanguageToggle />
           <ThemeToggle />
         </div>
 
