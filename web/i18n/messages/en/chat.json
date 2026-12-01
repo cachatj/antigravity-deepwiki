@@ -67,5 +67,18 @@
     "icon": "📎",
     "label": "Quoted from:",
     "remove": "Remove quote"
+  },
+  "deepResearch": {
+    "toggle": "Deep Research",
+    "toggleTooltip": "Run a structured multi-round investigation (up to 5 rounds)",
+    "autoContinue": "Auto",
+    "autoContinueTooltip": "Automatically continue rounds until final conclusion",
+    "roundBadge": "Deep Research · Round {iteration} / {maxIterations}",
+    "finalBadge": "Final",
+    "continueButton": "Continue Research (Round {nextIteration} / {maxIterations})",
+    "autoContinuing": "Continuing to Round {nextIteration} / {maxIterations}...",
+    "stopButton": "Stop",
+    "researching": "Deep Research · Round {iteration} / {maxIterations}...",
+    "placeholder": "Ask a question for multi-round deep research..."
   }
 }

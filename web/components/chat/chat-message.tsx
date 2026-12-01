@@ -2,9 +2,16 @@
 
 import * as React from "react"
 import { useTranslations } from "next-intl"
-import { User, Bot, Wrench, ChevronDown, ChevronRight, Coins, Brain, Quote } from "lucide-react"
+import { User, Bot, Wrench, ChevronDown, ChevronRight, Coins, Brain, Quote, Microscope } from "lucide-react"
 import { cn } from "@/lib/utils"
-import { ChatMessage as ChatMessageType, ToolCall, ToolResult, ContentBlock, QuotedText } from "@/hooks/use-chat-history"
+import {
+  ChatMessage as ChatMessageType,
+  ToolCall,
+  ToolResult,
+  ContentBlock,
+  QuotedText,
+  ResearchStageInfo,
+} from "@/hooks/use-chat-history"
 import ReactMarkdown from "react-markdown"
 import remarkGfm from "remark-gfm"
 
@@ -146,43 +153,107 @@ function ToolResultDisplay({ toolResult }: { toolResult: ToolResult }) {
 }
 
 /**
+ * Deep research round badge component
+ */
+function ResearchStageBadge({ stage }: { stage: ResearchStageInfo }) {
+  const t = useTranslations("chat")
+
+  return (
+    <div
+      title={stage.topic || undefined}
+      className={cn(
+        "mb-1.5 inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium",
+        stage.isFinal
+          ? "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"
+          : "border-primary/35 bg-primary/10 text-primary"
+      )}
+    >
+      <Microscope className="h-3.5 w-3.5 shrink-0" />
+      <span>
+        {t("deepResearch.roundBadge", {
+          iteration: stage.iteration,
+          maxIterations: stage.maxIterations,
+        })}
+      </span>
+      {stage.isFinal && (
+        <span className="rounded-full bg-emerald-500/20 px-1.5 py-0.2 text-[10px] font-semibold uppercase tracking-wide">
+          {t("deepResearch.finalBadge")}
+        </span>
+      )}
+    </div>
+  )
+}
+
+/**
+ * Shared Markdown renderer for chat assistant messages.
+ * Preserves element classNames (including math/KaTeX classes) and avoids
+ * styling collisions with math blocks.
+ */
+function ChatMarkdown({ content }: { content: string }) {
+  return (
+    <div className="prose prose-sm dark:prose-invert max-w-none prose-p:my-1 prose-pre:my-2 prose-pre:p-0 prose-pre:bg-transparent break-words [&_.katex-display]:overflow-x-auto [&_.katex-display]:py-1">
+      <ReactMarkdown
+        remarkPlugins={[remarkGfm]}
+        components={{
+          pre: ({ children }) => (
+            <pre
+              className="overflow-x-auto rounded-lg p-4 text-sm my-2 max-w-full"
+              style={{ backgroundColor: "#18181b" }}
+            >
+              {children}
+            </pre>
+          ),
+          code: ({ className, children, ...props }) => {
+            const isMathNode = /\b(language-math|math-inline|math-display|katex)\b/.test(
+              className || ""
+            )
+            if (isMathNode) {
+              return (
+                <code className={className} {...props}>
+                  {children}
+                </code>
+              )
+            }
+
+            const match = /language-([\w-]+)/.exec(className || "")
+            if (!className && !match) {
+              // Inline code
+              return (
+                <code
+                  className="rounded px-1.5 py-0.5 text-xs text-zinc-200 font-mono break-all"
+                  style={{ backgroundColor: "#27272a" }}
+                  {...props}
+                >
+                  {children}
+                </code>
+              )
+            }
+
+            // Code inside a fenced code block
+            return (
+              <code
+                className={cn("text-sm text-zinc-100 font-mono block", className)}
+                {...props}
+              >
+                {children}
+              </code>
+            )
+          },
+        }}
+      >
+        {content}
+      </ReactMarkdown>
+    </div>
+  )
+}
+
+/**
  * Text content display component
  */
 function TextContentDisplay({ content }: { content: string }) {
   return (
     <div className="rounded-lg px-3 py-2 w-full overflow-hidden bg-muted/50 text-foreground">
-      <div className="prose prose-sm dark:prose-invert max-w-none prose-p:my-1 prose-pre:my-2 prose-pre:p-0 prose-pre:bg-transparent break-words">
-        <ReactMarkdown 
-          remarkPlugins={[remarkGfm]}
-          components={{
-            pre: ({ children }) => (
-              <pre className="overflow-x-auto rounded-lg p-4 text-sm my-2 max-w-full" style={{ backgroundColor: '#18181b' }}>
-                {children}
-              </pre>
-            ),
-            code: ({ className, children, ...props }) => {
-              const match = /language-(\w+)/.exec(className || '')
-              
-              if (!className && !match) {
-                // Inline code
-                return (
-                  <code className="rounded px-1.5 py-0.5 text-xs text-zinc-200 font-mono break-all" style={{ backgroundColor: '#27272a' }} {...props}>
-                    {children}
-                  </code>
-                )
-              }
-              // code inside a code block
-              return (
-                <code className="text-sm text-zinc-100 font-mono block" {...props}>
-                  {children}
-                </code>
-              )
-            },
-          }}
-        >
-          {content}
-        </ReactMarkdown>
-      </div>
+      <ChatMarkdown content={content} />
     </div>
   )
 }
@@ -255,6 +326,11 @@ export function ChatMessageItem({ message }: ChatMessageProps) {
             : "items-start min-w-0 flex-1"
         )}
       >
+        {/* Deep Research round badge */}
+        {!isUser && !isTool && message.researchStage && (
+          <ResearchStageBadge stage={message.researchStage} />
+        )}
+
         {/* Quoted text (user message) */}
         {isUser && message.quotedText && (
           <QuotedTextDisplay quotedText={message.quotedText} />
@@ -301,35 +377,7 @@ export function ChatMessageItem({ message }: ChatMessageProps) {
                 {isUser ? (
                   <p className="whitespace-pre-wrap break-words text-sm">{message.content}</p>
                 ) : !hasContentBlocks ? (
-                  <div className="prose prose-sm dark:prose-invert max-w-none prose-p:my-1 prose-pre:my-2 prose-pre:p-0 prose-pre:bg-transparent break-words">
-                    <ReactMarkdown 
-                      remarkPlugins={[remarkGfm]}
-                      components={{
-                        pre: ({ children }) => (
-                          <pre className="overflow-x-auto rounded-lg p-4 text-sm my-2 max-w-full" style={{ backgroundColor: '#18181b' }}>
-                            {children}
-                          </pre>
-                        ),
-                        code: ({ className, children, ...props }) => {
-                          const match = /language-(\w+)/.exec(className || '')
-                          if (!className && !match) {
-                            return (
-                              <code className="rounded px-1.5 py-0.5 text-xs text-zinc-200 font-mono break-all" style={{ backgroundColor: '#27272a' }} {...props}>
-                                {children}
-                              </code>
-                            )
-                          }
-                          return (
-                            <code className="text-sm text-zinc-100 font-mono block" {...props}>
-                              {children}
-                            </code>
-                          )
-                        },
-                      }}
-                    >
-                      {message.content}
-                    </ReactMarkdown>
-                  </div>
+                  <ChatMarkdown content={message.content} />
                 ) : null}
               </div>
             )}
