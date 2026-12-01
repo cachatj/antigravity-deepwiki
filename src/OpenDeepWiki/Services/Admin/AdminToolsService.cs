@@ -386,9 +386,9 @@ public class AdminToolsService : IAdminToolsService
                 config.Endpoint = AgentFactory.NormalizeLmStudioEndpoint(request.Endpoint ?? config.Endpoint);
             }
 
-            if (request.ApiKey != null)
+            if (!string.IsNullOrWhiteSpace(request.ApiKey))
             {
-                config.ApiKey = string.IsNullOrWhiteSpace(request.ApiKey) ? null : request.ApiKey.Trim();
+                config.ApiKey = request.ApiKey.Trim();
             }
         }
         else

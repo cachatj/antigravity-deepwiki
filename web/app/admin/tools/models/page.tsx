@@ -211,10 +211,7 @@ export default function AdminModelsPage() {
       const payload = {
         ...formData,
         endpoint: formData.endpoint.trim() || undefined,
-        apiKey:
-          formData.provider === "LMStudio"
-            ? formData.apiKey.trim()
-            : formData.apiKey.trim() || undefined,
+        apiKey: formData.apiKey.trim() || undefined,
       };
       if (editingConfig) {
         await updateModelConfig(editingConfig.id, payload);

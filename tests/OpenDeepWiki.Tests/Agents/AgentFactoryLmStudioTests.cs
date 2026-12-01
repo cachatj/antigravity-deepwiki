@@ -162,6 +162,54 @@ public class AgentFactoryLmStudioTests
     }
 
     [Fact]
+    public async Task AdminToolsService_UpdateModelConfig_PreservesExistingLmStudioApiKeyWhenBlankOnEdit()
+    {
+        var dbOptions = new DbContextOptionsBuilder<TestConfigDbContext>()
+            .UseInMemoryDatabase($"lmstudio-update-key-test-{Guid.NewGuid()}")
+            .Options;
+
+        await using var context = new TestConfigDbContext(dbOptions);
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["Skills:BasePath"] = Path.Combine(Path.GetTempPath(), $"skills-{Guid.NewGuid()}")
+            })
+            .Build();
+
+        var service = new AdminToolsService(context, NullLogger<AdminToolsService>.Instance, config);
+
+        var created = await service.CreateModelConfigAsync(new ModelConfigRequest
+        {
+            Name = "Protected LM Studio",
+            Provider = "LMStudio",
+            ModelId = "google/gemma-4-e4b",
+            Endpoint = "http://127.0.0.1:1234",
+            ApiKey = "existing-lm-token",
+            IsActive = true
+        });
+
+        Assert.True(created.HasApiKey);
+
+        var updated = await service.UpdateModelConfigAsync(created.Id, new ModelConfigRequest
+        {
+            Name = "Protected LM Studio Renamed",
+            Provider = "LMStudio",
+            ModelId = "qwen2.5-coder-7b",
+            Endpoint = "http://host.docker.internal:1234",
+            ApiKey = "",
+            IsActive = true
+        });
+
+        Assert.True(updated);
+
+        var saved = await context.ModelConfigs.FirstAsync(m => m.Id == created.Id);
+        Assert.Equal("Protected LM Studio Renamed", saved.Name);
+        Assert.Equal("qwen2.5-coder-7b", saved.ModelId);
+        Assert.Equal("http://host.docker.internal:1234/v1", saved.Endpoint);
+        Assert.Equal("existing-lm-token", saved.ApiKey);
+    }
+
+    [Fact]
     public async Task AdminToolsService_TestModelConnection_NormalizesEndpointAndParsesModels()
     {
         var dbOptions = new DbContextOptionsBuilder<TestConfigDbContext>()
