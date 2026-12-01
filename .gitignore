@@ -71,3 +71,4 @@ certs/
 .vscode
 data/
 deepwiki.tar.gz
+framework/OpenDeepWiki.Cache.Abstractions

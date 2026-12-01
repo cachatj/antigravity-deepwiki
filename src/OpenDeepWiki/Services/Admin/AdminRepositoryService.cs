@@ -421,7 +421,7 @@ public class AdminRepositoryService : IAdminRepositoryService
             .ToListAsync();
 
         var oldCatalogs = await _context.DocCatalogs
-            .Where(c => branchLanguageIds.Contains(c.BranchLanguageId) && !c.IsDeleted)
+            .Where(c => branchLanguageIds.Contains(c.BranchLanguageId))
             .ToListAsync();
 
         var docFileIds = oldCatalogs
@@ -432,18 +432,22 @@ public class AdminRepositoryService : IAdminRepositoryService
 
         if (oldCatalogs.Count > 0)
         {
+            // Break self-referencing foreign keys and persist before deleting to avoid SQLite ON DELETE RESTRICT errors
+            foreach (var catalog in oldCatalogs)
+            {
+                catalog.ParentId = null;
+            }
+            await _context.SaveChangesAsync();
+
             _context.DocCatalogs.RemoveRange(oldCatalogs);
         }
 
-        if (docFileIds.Count > 0)
+        var oldDocFiles = await _context.DocFiles
+            .Where(file => branchLanguageIds.Contains(file.BranchLanguageId) || docFileIds.Contains(file.Id))
+            .ToListAsync();
+        if (oldDocFiles.Count > 0)
         {
-            var oldDocFiles = await _context.DocFiles
-                .Where(file => docFileIds.Contains(file.Id))
-                .ToListAsync();
-            if (oldDocFiles.Count > 0)
-            {
-                _context.DocFiles.RemoveRange(oldDocFiles);
-            }
+            _context.DocFiles.RemoveRange(oldDocFiles);
         }
 
         var oldLogs = await _context.RepositoryProcessingLogs

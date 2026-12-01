@@ -1,21 +1,21 @@
 {
   "format": 1,
   "restore": {
-    "/Users/jc-vht/code_sandbox/antigravity-deepwiki/src/EFCore/OpenDeepWiki.Sqlite/OpenDeepWiki.Sqlite.csproj": {}
+    "/Users/jcachat/code_sandbox/antigravity-deepwiki/src/EFCore/OpenDeepWiki.Sqlite/OpenDeepWiki.Sqlite.csproj": {}
   },
   "projects": {
-    "/Users/jc-vht/code_sandbox/antigravity-deepwiki/src/EFCore/OpenDeepWiki.Sqlite/OpenDeepWiki.Sqlite.csproj": {
+    "/Users/jcachat/code_sandbox/antigravity-deepwiki/src/EFCore/OpenDeepWiki.Sqlite/OpenDeepWiki.Sqlite.csproj": {
       "version": "2.0.0",
       "restore": {
-        "projectUniqueName": "/Users/jc-vht/code_sandbox/antigravity-deepwiki/src/EFCore/OpenDeepWiki.Sqlite/OpenDeepWiki.Sqlite.csproj",
+        "projectUniqueName": "/Users/jcachat/code_sandbox/antigravity-deepwiki/src/EFCore/OpenDeepWiki.Sqlite/OpenDeepWiki.Sqlite.csproj",
         "projectName": "OpenDeepWiki.Sqlite",
-        "projectPath": "/Users/jc-vht/code_sandbox/antigravity-deepwiki/src/EFCore/OpenDeepWiki.Sqlite/OpenDeepWiki.Sqlite.csproj",
-        "packagesPath": "/Users/jc-vht/.nuget/packages/",
-        "outputPath": "/Users/jc-vht/code_sandbox/antigravity-deepwiki/src/EFCore/OpenDeepWiki.Sqlite/obj/",
+        "projectPath": "/Users/jcachat/code_sandbox/antigravity-deepwiki/src/EFCore/OpenDeepWiki.Sqlite/OpenDeepWiki.Sqlite.csproj",
+        "packagesPath": "/Users/jcachat/.nuget/packages/",
+        "outputPath": "/Users/jcachat/code_sandbox/antigravity-deepwiki/src/EFCore/OpenDeepWiki.Sqlite/obj/",
         "projectStyle": "PackageReference",
         "centralPackageVersionsManagementEnabled": true,
         "configFilePaths": [
-          "/Users/jc-vht/.nuget/NuGet/NuGet.Config"
+          "/Users/jcachat/.nuget/NuGet/NuGet.Config"
         ],
         "originalTargetFrameworks": [
           "net10.0"
@@ -25,11 +25,10 @@
         },
         "frameworks": {
           "net10.0": {
-            "framework": "net10.0",
             "targetAlias": "net10.0",
             "projectReferences": {
-              "/Users/jc-vht/code_sandbox/antigravity-deepwiki/src/OpenDeepWiki.EFCore/OpenDeepWiki.EFCore.csproj": {
-                "projectPath": "/Users/jc-vht/code_sandbox/antigravity-deepwiki/src/OpenDeepWiki.EFCore/OpenDeepWiki.EFCore.csproj"
+              "/Users/jcachat/code_sandbox/antigravity-deepwiki/src/OpenDeepWiki.EFCore/OpenDeepWiki.EFCore.csproj": {
+                "projectPath": "/Users/jcachat/code_sandbox/antigravity-deepwiki/src/OpenDeepWiki.EFCore/OpenDeepWiki.EFCore.csproj"
               }
             }
           }
@@ -52,11 +51,10 @@
           "auditLevel": "low",
           "auditMode": "all"
         },
-        "SdkAnalysisLevel": "10.0.400"
+        "SdkAnalysisLevel": "10.0.200"
       },
       "frameworks": {
         "net10.0": {
-          "framework": "net10.0",
           "targetAlias": "net10.0",
           "dependencies": {
             "Microsoft.EntityFrameworkCore.Design": {
@@ -163,7 +161,7 @@
               "privateAssets": "all"
             }
           },
-          "runtimeIdentifierGraphPath": "/usr/local/share/dotnet/sdk/10.0.401/PortableRuntimeIdentifierGraph.json",
+          "runtimeIdentifierGraphPath": "/usr/local/share/dotnet/sdk/10.0.201/PortableRuntimeIdentifierGraph.json",
           "packagesToPrune": {
             "Microsoft.CSharp": "(,4.7.32767]",
             "Microsoft.VisualBasic": "(,10.4.32767]",
@@ -441,18 +439,18 @@
         }
       }
     },
-    "/Users/jc-vht/code_sandbox/antigravity-deepwiki/src/OpenDeepWiki.EFCore/OpenDeepWiki.EFCore.csproj": {
+    "/Users/jcachat/code_sandbox/antigravity-deepwiki/src/OpenDeepWiki.EFCore/OpenDeepWiki.EFCore.csproj": {
       "version": "2.0.0",
       "restore": {
-        "projectUniqueName": "/Users/jc-vht/code_sandbox/antigravity-deepwiki/src/OpenDeepWiki.EFCore/OpenDeepWiki.EFCore.csproj",
+        "projectUniqueName": "/Users/jcachat/code_sandbox/antigravity-deepwiki/src/OpenDeepWiki.EFCore/OpenDeepWiki.EFCore.csproj",
         "projectName": "OpenDeepWiki.EFCore",
-        "projectPath": "/Users/jc-vht/code_sandbox/antigravity-deepwiki/src/OpenDeepWiki.EFCore/OpenDeepWiki.EFCore.csproj",
-        "packagesPath": "/Users/jc-vht/.nuget/packages/",
-        "outputPath": "/Users/jc-vht/code_sandbox/antigravity-deepwiki/src/OpenDeepWiki.EFCore/obj/",
+        "projectPath": "/Users/jcachat/code_sandbox/antigravity-deepwiki/src/OpenDeepWiki.EFCore/OpenDeepWiki.EFCore.csproj",
+        "packagesPath": "/Users/jcachat/.nuget/packages/",
+        "outputPath": "/Users/jcachat/code_sandbox/antigravity-deepwiki/src/OpenDeepWiki.EFCore/obj/",
         "projectStyle": "PackageReference",
         "centralPackageVersionsManagementEnabled": true,
         "configFilePaths": [
-          "/Users/jc-vht/.nuget/NuGet/NuGet.Config"
+          "/Users/jcachat/.nuget/NuGet/NuGet.Config"
         ],
         "originalTargetFrameworks": [
           "net10.0"
@@ -462,11 +460,10 @@
         },
         "frameworks": {
           "net10.0": {
-            "framework": "net10.0",
             "targetAlias": "net10.0",
             "projectReferences": {
-              "/Users/jc-vht/code_sandbox/antigravity-deepwiki/src/OpenDeepWiki.Entities/OpenDeepWiki.Entities.csproj": {
-                "projectPath": "/Users/jc-vht/code_sandbox/antigravity-deepwiki/src/OpenDeepWiki.Entities/OpenDeepWiki.Entities.csproj"
+              "/Users/jcachat/code_sandbox/antigravity-deepwiki/src/OpenDeepWiki.Entities/OpenDeepWiki.Entities.csproj": {
+                "projectPath": "/Users/jcachat/code_sandbox/antigravity-deepwiki/src/OpenDeepWiki.Entities/OpenDeepWiki.Entities.csproj"
               }
             }
           }
@@ -489,11 +486,10 @@
           "auditLevel": "low",
           "auditMode": "all"
         },
-        "SdkAnalysisLevel": "10.0.400"
+        "SdkAnalysisLevel": "10.0.200"
       },
       "frameworks": {
         "net10.0": {
-          "framework": "net10.0",
           "targetAlias": "net10.0",
           "dependencies": {
             "Microsoft.EntityFrameworkCore": {
@@ -595,7 +591,7 @@
               "privateAssets": "all"
             }
           },
-          "runtimeIdentifierGraphPath": "/usr/local/share/dotnet/sdk/10.0.401/PortableRuntimeIdentifierGraph.json",
+          "runtimeIdentifierGraphPath": "/usr/local/share/dotnet/sdk/10.0.201/PortableRuntimeIdentifierGraph.json",
           "packagesToPrune": {
             "Microsoft.CSharp": "(,4.7.32767]",
             "Microsoft.VisualBasic": "(,10.4.32767]",
@@ -873,18 +869,18 @@
         }
       }
     },
-    "/Users/jc-vht/code_sandbox/antigravity-deepwiki/src/OpenDeepWiki.Entities/OpenDeepWiki.Entities.csproj": {
+    "/Users/jcachat/code_sandbox/antigravity-deepwiki/src/OpenDeepWiki.Entities/OpenDeepWiki.Entities.csproj": {
       "version": "2.0.0",
       "restore": {
-        "projectUniqueName": "/Users/jc-vht/code_sandbox/antigravity-deepwiki/src/OpenDeepWiki.Entities/OpenDeepWiki.Entities.csproj",
+        "projectUniqueName": "/Users/jcachat/code_sandbox/antigravity-deepwiki/src/OpenDeepWiki.Entities/OpenDeepWiki.Entities.csproj",
         "projectName": "OpenDeepWiki.Entities",
-        "projectPath": "/Users/jc-vht/code_sandbox/antigravity-deepwiki/src/OpenDeepWiki.Entities/OpenDeepWiki.Entities.csproj",
-        "packagesPath": "/Users/jc-vht/.nuget/packages/",
-        "outputPath": "/Users/jc-vht/code_sandbox/antigravity-deepwiki/src/OpenDeepWiki.Entities/obj/",
+        "projectPath": "/Users/jcachat/code_sandbox/antigravity-deepwiki/src/OpenDeepWiki.Entities/OpenDeepWiki.Entities.csproj",
+        "packagesPath": "/Users/jcachat/.nuget/packages/",
+        "outputPath": "/Users/jcachat/code_sandbox/antigravity-deepwiki/src/OpenDeepWiki.Entities/obj/",
         "projectStyle": "PackageReference",
         "centralPackageVersionsManagementEnabled": true,
         "configFilePaths": [
-          "/Users/jc-vht/.nuget/NuGet/NuGet.Config"
+          "/Users/jcachat/.nuget/NuGet/NuGet.Config"
         ],
         "originalTargetFrameworks": [
           "net10.0"
@@ -894,7 +890,6 @@
         },
         "frameworks": {
           "net10.0": {
-            "framework": "net10.0",
             "targetAlias": "net10.0",
             "projectReferences": {}
           }
@@ -917,11 +912,10 @@
           "auditLevel": "low",
           "auditMode": "all"
         },
-        "SdkAnalysisLevel": "10.0.400"
+        "SdkAnalysisLevel": "10.0.200"
       },
       "frameworks": {
         "net10.0": {
-          "framework": "net10.0",
           "targetAlias": "net10.0",
           "dependencies": {
             "Microsoft.EntityFrameworkCore.Abstractions": {
@@ -1028,7 +1022,7 @@
               "privateAssets": "all"
             }
           },
-          "runtimeIdentifierGraphPath": "/usr/local/share/dotnet/sdk/10.0.401/PortableRuntimeIdentifierGraph.json",
+          "runtimeIdentifierGraphPath": "/usr/local/share/dotnet/sdk/10.0.201/PortableRuntimeIdentifierGraph.json",
           "packagesToPrune": {
             "Microsoft.CSharp": "(,4.7.32767]",
             "Microsoft.VisualBasic": "(,10.4.32767]",
