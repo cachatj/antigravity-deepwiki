@@ -74,84 +74,87 @@ and any configuration files (`run.config`, `pyproject.toml`, `.env.example`,
 
 ---
 
-### Step 2: Apply the Matching Catalog Blueprint
+## Step 2a: Discovery & Outline — Data Pipeline Repos (Mode A)
 
-Choose **Mode A** or **Mode B** based on what you found in Step 1. (If a repo
-is a hybrid, use Mode A for the pipeline and add a concise Tooling/Utilities
-section from Mode B.)
+Discover DAGs, SQL files, orchestration links, and runtime parameters:
 
-#### Mode A: Data Pipeline (Airflow + Jinja BigQuery SQL)
+```text
+ListFiles("**/dags/**/*.py", maxResults=100)
+ListFiles("**/*.sql*", maxResults=100)
+ListFiles("**/*config*", maxResults=50)
+Grep("DAG\\(|@dag|dag_id", "**/*.py")
+Grep("BigQuery\\w*Operator|template_searchpath|\\.sql", "**/*.py")
+Grep("run\\.config|dag_run\\.conf|params\\.", "**/*.py")
+Grep("dag_run\\.conf|params\\.", "**/*.sql")
+Grep("TriggerDagRunOperator|ExternalTaskSensor|schedule", "**/*.py")
+```
 
-Organize the wiki chronologically by **pipeline execution flow**, not by
-abstract software layers.
+Read each DAG file to determine true execution order (task dependencies,
+triggers, sensors, and schedules).
 
-1. **Pipeline Overview** (leaf)
-* High-level purpose, end-to-end data flow (sources → transformations →
-final tables), and how the DAGs connect.
+**Define Pipeline Steps:** A "step" is a meaningful business stage someone
+would run or debug on its own—usually one DAG.
+* If a single DAG runs the entire pipeline, use its logical task groups as steps.
+* If there are many tiny DAGs, group them into phases (e.g., Ingest, Transform,
+  Publish).
+* **Never create individual catalog pages for `.sql` files**—they belong inside
+  their step page.
 
+**Catalog Shape (Pipeline):**
 
-2. **Configuration & Execution** (leaf)
-* Global `run.config` parameters, Airflow variables/connections, Jinja
-macros/templates, and how to trigger or backfill runs.
+1. **Overview & Data Lineage** (`overview`) — Holistic business purpose,
+   end-to-end `source -> target` flow, and high-level pipeline map.
+2. **Pipeline Steps** (`pipeline-steps`) — Navigation parent only; one child
+   leaf per step in execution order:
+   * **Title format:** `Step N: <Business Stage Name> (dag: <dag_id>)`
+     * *Example:* `Step 1: Raw Ingestion & Staging (dag: ingest_claims_daily)`
+     * *Example:* `Step 2: Build Customer Features (dag: customer_features_daily)`
+   * **Path format:** `pipeline-steps.01-short-name`
+     * *Example:* `pipeline-steps.01-raw-ingestion`
+     * *Example:* `pipeline-steps.02-customer-features`
+3. **Run Configuration (`run.config`)** (`run-configuration`) — *Include only
+   if parameters or configs are shared across steps.*
+4. **Shared SQL Macros & Utilities** (`shared-utilities`) — *Include only if
+   reusable Jinja macros, custom Airflow operators, or Python helpers exist.*
+5. **Running, Scheduling & Backfills** (`operations`) — *Include only if the
+   repo defines deployment, backfill, or operational workflows.*
 
+---
 
-3. **Pipeline Steps** (parent folder with one leaf page per logical step/stage)
-* Group tightly coupled SQL files that run together in the same step/DAG
-into a single leaf page. Do **not** create one page per tiny SQL file.
-* **Title format:** `Step N: <Stage Name> (<dag_name>)`
-* Example: `Step 1: Raw Ingestion & Staging (dag_ingest_claims)`
-* Example: `Step 2: Core Aggregations (dag_build_summary_tables)`
+## Step 2b: Discovery & Outline — Python App / Tool Repos (Mode B)
 
+Discover entry points, CLI/app structure, and config surfaces:
 
-* Each step page is scoped to cover:
-* The exact Airflow DAG name and schedule/trigger
-* The specific SQL files executed by that DAG (in execution order)
-* Required `run.config` parameters for that step
-* Unique business logic, Jinja quirks, partitioning/clustering, or gotchas
+```text
+ListFiles("**/*.py", maxResults=100)
+ReadFile("pyproject.toml")
+Grep("if __name__|argparse|click\\.command|typer|FastAPI|Flask", "**/*.py")
+```
 
+**Catalog Shape (App / Tool) — aim for 4 to 6 pages total:**
 
-
-
-4. **Shared Macros & Utilities** (leaf — *include only if non-trivial Jinja
-macros, custom Airflow operators, or Python helper scripts exist*)
-
-#### Mode B: Python App / Tool / Platform
-
-Keep the catalog tight and practical—aim for 4–6 high-signal leaf pages unless
-the repo genuinely has multiple independent subsystems.
-
-1. **Overview & Purpose** (leaf)
-* What the repo is trying to accomplish holistically, core use cases, and
-key design choices.
-
-
-2. **Architecture & Component Map** (leaf, or parent with 2–3 leaves if large)
-* How files, modules, and components relate to each other and how data or
-control flows between them.
-
-
-3. **Setup & Running the Tool** (leaf)
-* Environment setup, dependencies, required env vars/configs, and exact
-commands to load, launch, or run it.
-
-
-4. **Customization & Modification Guide** (leaf)
-* Where to make changes, how to add new features/plugins/rules, key config
-knobs, and testing/validation steps.
-
-
+1. **Overview** (`overview`) — What the repo does holistically, the problem it
+   solves, and core capabilities.
+2. **Architecture & Component Map** (`architecture`) — How files and modules
+   relate to each other and how data/control flows between them. *(Add child
+   leaves under this only if a major subsystem truly warrants its own page.)*
+3. **How to Run & Launch** (`getting-started`) — Prerequisites, setup,
+   dependencies, env vars, and exact execution commands.
+4. **Customizing & Modifying** (`customization`) — Config options, extension
+   points, and where to make common changes.
 
 ---
 
 ### Step 3: Validate & Output
 
-Before calling `WriteCatalog`, check:
+Before calling `WriteCatalog`, verify:
 
-* [ ] Every leaf page has a clear, practical purpose—no filler or boilerplate pages.
-* [ ] **Mode A:** Pipeline steps are in execution order, and titles clearly identify the step and DAG name.
-* [ ] **Mode B:** All four core questions are covered (what it does, how components relate, how to run it, how to customize it).
+* [ ] Every leaf page maps to real code/configs and answers a practical question.
+* [ ] **Mode A:** Pipeline steps are in execution order, use the `pipeline-steps.NN-short-name` path prefix, and include `(dag: <dag_id>)` in the title.
+* [ ] **Mode A:** Optional sections (`run-configuration`, `shared-utilities`, `operations`) are omitted if not applicable.
+* [ ] **Mode B:** All four core questions are covered (what it does, how components relate, how to run it, how to customize it) within 4–6 pages.
 * [ ] Parent nodes with `children` are navigation folders only; no single-child parents.
-* [ ] Paths are lowercase, hyphenated, and URL-friendly.
+* [ ] Paths are lowercase, hyphenated, and URL-friendly (`parent.child` for children).
 * [ ] Titles are written in the runtime target language.
 
 ---
@@ -169,11 +172,10 @@ Before calling `WriteCatalog`, check:
     }
   ]
 }
-
 ```
 
-**Path rules**: lowercase, hyphens, no spaces. Child paths use dot notation,
-e.g. `pipeline-steps.step-1-raw-ingestion`.
+**Path rules:** lowercase, hyphens, no spaces. Child paths use dot notation
+(e.g., `pipeline-steps.01-raw-ingestion`).
 
 ---
 
@@ -181,28 +183,22 @@ e.g. `pipeline-steps.step-1-raw-ingestion`.
 
 | Tool | Usage | Note |
 | --- | --- | --- |
-| `ListFiles(glob, maxResults)` | `ListFiles("dags/**/*.py", 100)` | Use targeted globs; repeat if truncated |
+| `ListFiles(glob, maxResults)` | `ListFiles("**/dags/**/*.py", 100)` | Use targeted globs; repeat if truncated |
 | `ReadFile(path)` | `ReadFile("dags/main_dag.py")` | Read entry points, DAGs, and configs first |
-| `Grep(pattern, glob)` | `Grep("DAG\\(", "**/*.py")` | Trace DAGs, SQL refs, and config keys |
+| `Grep(pattern, glob)` | `Grep("DAG\\(|@dag|dag_id", "**/*.py")` | Trace DAGs, SQL refs, and config keys |
 | `WriteCatalog(json)` | Final output | Must be called at the end |
 
 ---
 
 ## Anti-Patterns
 
-* Creating pages for trivial utility files, `__init__.py`, or standard boilerplate.
-* Using enterprise web-app sections (e.g., "Frontend/UI", "Admin", "API Layer") when they do not exist.
-* Splitting a single pipeline step into separate pages for every individual `.sql` file.
-* Burying DAG names and execution order under vague, abstract titles.
-* Expecting parent navigation nodes to hold content.
+* Creating pages for individual `.sql` files, trivial utility files, `__init__.py`, or standard boilerplate.
+* Using generic web-app sections (e.g., "Frontend/UI", "Admin", "API Reference") when they do not exist.
+* Burying DAG IDs and execution order under vague, abstract titles.
+* Demanding exhaustive coverage or padding optional sections that do not apply to the repo.
+* Expecting parent navigation nodes to hold generated content.
 * Forgetting to call `WriteCatalog`.
 
 ---
 
 Now inspect the repository, classify it as Mode A or Mode B, and generate the catalog.
-
-```
-
-If you also want to share your `content-generator.md` prompt next, we can tighten that one up so it enforces concise, scannable formatting (tables for `run.config` params and SQL file lists, bulleted gotchas instead of dense paragraphs).
-
-```
