@@ -43,7 +43,9 @@ yarn-error.log*
 Thumbs.db
 .idea/
 .vscode/
+.claude/
 .history
+.source/
 
 # Certificates (keep private/self-signed certs out of git)
 certs/
