@@ -1,0 +1,70 @@
+{{- include "antigravity-deepwiki.validate" . -}}
+{{- if .Values.httpRoute.enabled }}
+{{- $fullname := include "antigravity-deepwiki.fullname" . -}}
+{{- $webSvc := include "antigravity-deepwiki.webFullname" . -}}
+{{- $apiSvc := include "antigravity-deepwiki.apiFullname" . -}}
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ $fullname }}
+  labels:
+    {{- include "antigravity-deepwiki.labels" . | nindent 4 }}
+  {{- with .Values.httpRoute.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  parentRefs:
+    {{- toYaml .Values.httpRoute.parentRefs | nindent 4 }}
+  {{- with .Values.httpRoute.hostnames }}
+  hostnames:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    {{- with .Values.httpRoute.apiPaths }}
+    - matches:
+        {{- range . }}
+        - path:
+            type: PathPrefix
+            value: {{ . }}
+        {{- end }}
+      backendRefs:
+        - name: {{ $apiSvc }}
+          port: {{ $.Values.api.service.port }}
+    {{- end }}
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - name: {{ $webSvc }}
+          port: {{ .Values.web.service.port }}
+{{- with .Values.httpRoute.api.parentRefs }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ $fullname }}-api
+  labels:
+    {{- include "antigravity-deepwiki.apiLabels" $ | nindent 4 }}
+  {{- with $.Values.httpRoute.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  parentRefs:
+    {{- toYaml . | nindent 4 }}
+  {{- with $.Values.httpRoute.hostnames }}
+  hostnames:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - name: {{ $apiSvc }}
+          port: {{ $.Values.api.service.port }}
+{{- end }}
+{{- end }}

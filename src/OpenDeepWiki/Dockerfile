@@ -1,6 +1,27 @@
-﻿FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS base
-# Install curl for Docker health checks (not included in slim aspnet image)
-RUN apt-get update && apt-get install -y --no-install-recommends curl && rm -rf /var/lib/apt/lists/*
+﻿# syntax=docker/dockerfile:1
+
+# Build argument for custom CA certificates directory (relative to build context)
+ARG CUSTOM_CERT_DIR="certs"
+
+FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS base
+# Install curl for Docker health checks and ca-certificates for custom CA support
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && rm -rf /var/lib/apt/lists/*
+
+# Install custom CA certificates (.crt or .pem) from CUSTOM_CERT_DIR in the build context, if present
+ARG CUSTOM_CERT_DIR
+RUN --mount=type=bind,target=/tmp/build-context \
+    CERT_SRC="/tmp/build-context/${CUSTOM_CERT_DIR}"; \
+    if [ -n "${CUSTOM_CERT_DIR}" ] && [ -d "${CERT_SRC}" ]; then \
+        mkdir -p /usr/local/share/ca-certificates/custom && \
+        find "${CERT_SRC}" -type f \( -name '*.crt' -o -name '*.pem' \) | while IFS= read -r cert; do \
+            name=$(basename "${cert}"); \
+            cp "${cert}" "/usr/local/share/ca-certificates/custom/${name%.*}.crt"; \
+        done && \
+        update-ca-certificates; \
+    else \
+        echo "No custom certificates found in '${CUSTOM_CERT_DIR}', skipping."; \
+    fi
+
 # Pre-create the data directory owned by the app user so a fresh named volume mounted at /data is writable (SQLite needs to create journal files there).
 RUN mkdir -p /data && chown $APP_UID:$APP_UID /data
 USER $APP_UID
@@ -19,6 +40,9 @@ COPY ["src/OpenDeepWiki.EFCore/OpenDeepWiki.EFCore.csproj", "src/OpenDeepWiki.EF
 COPY ["src/OpenDeepWiki.Entities/OpenDeepWiki.Entities.csproj", "src/OpenDeepWiki.Entities/"]
 COPY ["src/EFCore/OpenDeepWiki.Sqlite/OpenDeepWiki.Sqlite.csproj", "src/EFCore/OpenDeepWiki.Sqlite/"]
 COPY ["src/EFCore/OpenDeepWiki.Postgresql/OpenDeepWiki.Postgresql.csproj", "src/EFCore/OpenDeepWiki.Postgresql/"]
+COPY ["framework/OpenDeepWiki.Cache.Abstractions/OpenDeepWiki.Cache.Abstractions.csproj", "framework/OpenDeepWiki.Cache.Abstractions/"]
+COPY ["framework/OpenDeepWiki.Cache.DependencyInjection/OpenDeepWiki.Cache.DependencyInjection.csproj", "framework/OpenDeepWiki.Cache.DependencyInjection/"]
+COPY ["framework/OpenDeepWiki.Cache.Memory/OpenDeepWiki.Cache.Memory.csproj", "framework/OpenDeepWiki.Cache.Memory/"]
 RUN dotnet restore "src/OpenDeepWiki/OpenDeepWiki.csproj"
 COPY . .
 WORKDIR "/src/src/OpenDeepWiki"
