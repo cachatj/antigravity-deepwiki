@@ -1,3 +1,8 @@
+# syntax=docker/dockerfile:1
+
+# Build argument for custom CA certificates directory (relative to build context)
+ARG CUSTOM_CERT_DIR="certs"
+
 # Dependency installation stage
 FROM node:20-slim AS deps
 WORKDIR /app
@@ -22,6 +27,25 @@ FROM node:20-slim AS runner
 WORKDIR /app
 
 ENV NODE_ENV=production
+
+# Install ca-certificates and any custom CA certs (.crt or .pem) from CUSTOM_CERT_DIR in the build context
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
+ARG CUSTOM_CERT_DIR
+RUN --mount=type=bind,target=/tmp/build-context \
+    CERT_SRC="/tmp/build-context/${CUSTOM_CERT_DIR}"; \
+    if [ -n "${CUSTOM_CERT_DIR}" ] && [ -d "${CERT_SRC}" ]; then \
+        mkdir -p /usr/local/share/ca-certificates/custom && \
+        find "${CERT_SRC}" -type f \( -name '*.crt' -o -name '*.pem' \) | while IFS= read -r cert; do \
+            name=$(basename "${cert}"); \
+            cp "${cert}" "/usr/local/share/ca-certificates/custom/${name%.*}.crt"; \
+        done && \
+        update-ca-certificates; \
+    else \
+        echo "No custom certificates found in '${CUSTOM_CERT_DIR}', skipping."; \
+    fi
+
+# Ensure Node.js trusts system CA bundle (including any installed custom CA certificates)
+ENV NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt
 
 # Create non-root user
 RUN addgroup --system --gid 1001 nodejs

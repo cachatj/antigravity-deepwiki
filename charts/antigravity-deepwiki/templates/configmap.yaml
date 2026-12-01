@@ -1,0 +1,28 @@
+{{- if include "antigravity-deepwiki.hasConfig" . }}
+{{- $data := dict -}}
+{{- if .Values.lmStudio.enabled -}}
+{{- $_ := set $data "ENDPOINT" .Values.lmStudio.endpoint -}}
+{{- $_ := set $data "CHAT_REQUEST_TYPE" "LMStudio" -}}
+{{- $_ := set $data "WIKI_CATALOG_ENDPOINT" .Values.lmStudio.endpoint -}}
+{{- $_ := set $data "WIKI_CATALOG_REQUEST_TYPE" "LMStudio" -}}
+{{- $_ := set $data "WIKI_CONTENT_ENDPOINT" .Values.lmStudio.endpoint -}}
+{{- $_ := set $data "WIKI_CONTENT_REQUEST_TYPE" "LMStudio" -}}
+{{- if .Values.lmStudio.model -}}
+{{- $_ := set $data "WIKI_CATALOG_MODEL" .Values.lmStudio.model -}}
+{{- $_ := set $data "WIKI_CONTENT_MODEL" .Values.lmStudio.model -}}
+{{- end -}}
+{{- end -}}
+{{- range $key, $value := .Values.config -}}
+{{- $_ := set $data $key $value -}}
+{{- end -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "antigravity-deepwiki.apiFullname" . }}
+  labels:
+    {{- include "antigravity-deepwiki.apiLabels" . | nindent 4 }}
+data:
+  {{- range $key := keys $data | sortAlpha }}
+  {{ $key }}: {{ index $data $key | toString | quote }}
+  {{- end }}
+{{- end }}
