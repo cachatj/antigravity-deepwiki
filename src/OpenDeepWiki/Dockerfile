@@ -1,4 +1,4 @@
-﻿# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1
 
 # Build argument for custom CA certificates directory (relative to build context)
 ARG CUSTOM_CERT_DIR="certs"
