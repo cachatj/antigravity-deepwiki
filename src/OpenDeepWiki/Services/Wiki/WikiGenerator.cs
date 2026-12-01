@@ -372,34 +372,63 @@ You MUST call the WriteCatalog tool with the complete catalog JSON. Do not finis
             var startedIndex = Interlocked.Increment(ref startedCount);
             var completionStatus = "success";
             var shouldLogCompletion = false;
+            var maxPageAttempts = 1 + Math.Max(0, _options.PageRetries);
 
             try
             {
                 await LogProcessingAsync(ProcessingStep.Content, $"Starting document generation ({startedIndex}/{catalogItems.Count}): {item.Title}", ct);
 
-                // Add timeout protection for each document generation
-                var generationTimeout = TimeSpan.FromMinutes(_options.DocumentGenerationTimeoutMinutes);
-                using var timeoutCts = new CancellationTokenSource(generationTimeout);
-                using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);
-
-                try
+                for (var pageAttempt = 1; pageAttempt <= maxPageAttempts; pageAttempt++)
                 {
-                    await GenerateDocumentContentAsync(
-                            workspace, branchLanguage, item.Path, item.Title, linkedCts.Token)
-                        .WaitAsync(generationTimeout, ct);
-                }
-                catch (TimeoutException)
-                {
-                    linkedCts.Cancel();
-                    throw;
-                }
+                    ct.ThrowIfCancellationRequested();
 
-                Interlocked.Increment(ref successCount);
-                shouldLogCompletion = true;
+                    // Add timeout protection for each document generation attempt
+                    var generationTimeout = TimeSpan.FromMinutes(_options.DocumentGenerationTimeoutMinutes);
+                    using var timeoutCts = new CancellationTokenSource(generationTimeout);
+                    using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);
 
-                _logger.LogDebug(
-                    "Document generated successfully. Path: {Path}, Title: {Title}, Progress: {Current}/{Total}",
-                    item.Path, item.Title, startedIndex, catalogItems.Count);
+                    try
+                    {
+                        try
+                        {
+                            await GenerateDocumentContentAsync(
+                                    workspace, branchLanguage, item.Path, item.Title, linkedCts.Token)
+                                .WaitAsync(generationTimeout, ct);
+                        }
+                        catch (TimeoutException)
+                        {
+                            linkedCts.Cancel();
+                            throw;
+                        }
+
+                        Interlocked.Increment(ref successCount);
+                        shouldLogCompletion = true;
+
+                        _logger.LogDebug(
+                            "Document generated successfully. Path: {Path}, Title: {Title}, Attempt: {Attempt}/{MaxAttempts}, Progress: {Current}/{Total}",
+                            item.Path, item.Title, pageAttempt, maxPageAttempts, startedIndex, catalogItems.Count);
+                        break;
+                    }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                    {
+                        // User cancelled the operation
+                        throw;
+                    }
+                    catch (Exception ex) when (pageAttempt < maxPageAttempts && IsRetryablePageFailure(ex, ct))
+                    {
+                        var delayMs = ComputePageRetryDelayMs(pageAttempt, ex);
+                        _logger.LogWarning(
+                            ex,
+                            "Page generation attempt {Attempt}/{MaxAttempts} failed with transient error. Retrying in {DelayMs}ms. Path: {Path}, Title: {Title}",
+                            pageAttempt, maxPageAttempts, delayMs, item.Path, item.Title);
+                        await LogProcessingAsync(
+                            ProcessingStep.Content,
+                            $"Retrying document ({pageAttempt}/{_options.PageRetries}) in {delayMs}ms: {item.Title} - {ex.Message}",
+                            ct);
+
+                        await Task.Delay(delayMs, ct);
+                    }
+                }
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
@@ -438,8 +467,8 @@ You MUST call the WriteCatalog tool with the complete catalog JSON. Do not finis
                 completionStatus = "failed";
                 shouldLogCompletion = true;
                 _logger.LogError(ex,
-                    "Failed to generate document. Path: {Path}, Title: {Title}, Repository: {Org}/{Repo}",
-                    item.Path, item.Title, workspace.Organization, workspace.RepositoryName);
+                    "Failed to generate document after {MaxAttempts} attempt(s). Path: {Path}, Title: {Title}, Repository: {Org}/{Repo}",
+                    maxPageAttempts, item.Path, item.Title, workspace.Organization, workspace.RepositoryName);
                 await LogProcessingAsync(ProcessingStep.Content, $"Document generation failed: {item.Title} - {ex.Message}", ct);
                 // Continue with other documents - don't throw
             }
@@ -1107,39 +1136,106 @@ You MUST call the WriteDoc tool with the complete Markdown content. Do not finis
     }
 
     /// <summary>
-    /// Determines if an exception is transient and should be retried.
+    /// Determines if an exception during page generation is transient/recoverable and should be retried.
     /// </summary>
-    private static bool IsTransientException(Exception ex)
+    internal static bool IsRetryablePageFailure(Exception ex, CancellationToken callerToken = default)
     {
-        // Network-related exceptions
-        if (ex is HttpRequestException or TaskCanceledException or TimeoutException)
+        if (callerToken.IsCancellationRequested)
+        {
+            return false;
+        }
+
+        // Per-page timeout cancels the linked token while callerToken stays uncancelled
+        if (ex is OperationCanceledException && !callerToken.IsCancellationRequested)
         {
             return true;
         }
 
-        // Check for HttpIOException (response ended prematurely)
-        if (ex is System.Net.Http.HttpIOException)
+        return IsTransientException(ex);
+    }
+
+    private int ComputePageRetryDelayMs(int attemptNumber, Exception ex)
+    {
+        var baseDelay = Math.Max(100, _options.PageRetryBaseDelayMs);
+        var exponentialDelay = baseDelay * Math.Pow(2, Math.Max(0, attemptNumber - 1));
+        var jitter = Random.Shared.Next(0, Math.Max(250, baseDelay / 2));
+        var computedDelay = exponentialDelay + jitter;
+
+        if (TryGetServerRetryDelay(ex, out var serverDelay))
         {
-            return true;
+            computedDelay = Math.Max(computedDelay, serverDelay.TotalMilliseconds + jitter);
         }
 
-        // Check exception message for common transient error patterns
-        var message = ex.Message.ToLowerInvariant();
-        return message.Contains("timeout") ||
-               message.Contains("rate limit") ||
-               message.Contains("rate-limit") ||
-               message.Contains("quota") ||
-               message.Contains("resource_exhausted") ||
-               message.Contains("resource exhausted") ||
-               message.Contains("overloaded") ||
-               message.Contains("429") ||
-               message.Contains("503") ||
-               message.Contains("too many requests") ||
-               message.Contains("service unavailable") ||
-               message.Contains("temporarily unavailable") ||
-               message.Contains("connection") ||
-               message.Contains("network") ||
-               message.Contains("response ended prematurely");
+        return (int)Math.Min(computedDelay, 120000);
+    }
+
+    /// <summary>
+    /// Determines if an exception is transient and should be retried
+    /// (rate limits 429, 5xx errors, timeouts, network glitches, or malformed structured output).
+    /// </summary>
+    internal static bool IsTransientException(Exception ex)
+    {
+        for (Exception? current = ex; current != null; current = current.InnerException)
+        {
+            if (current is HttpRequestException httpEx)
+            {
+                if (!httpEx.StatusCode.HasValue)
+                {
+                    return true;
+                }
+
+                var code = (int)httpEx.StatusCode.Value;
+                if (code == 429 || code >= 500)
+                {
+                    return true;
+                }
+            }
+
+            // Network, timeout, IO, and malformed structured output exceptions
+            if (current is TaskCanceledException
+                or TimeoutException
+                or System.Net.Http.HttpIOException
+                or System.Text.Json.JsonException
+                or System.Xml.XmlException)
+            {
+                return true;
+            }
+
+            // Check exception message for common transient / rate-limit / 5xx / malformed structured output patterns
+            var message = current.Message.ToLowerInvariant();
+            if (message.Contains("timeout") ||
+                message.Contains("timed out") ||
+                message.Contains("rate limit") ||
+                message.Contains("rate-limit") ||
+                message.Contains("quota") ||
+                message.Contains("resource_exhausted") ||
+                message.Contains("resource exhausted") ||
+                message.Contains("overloaded") ||
+                message.Contains("429") ||
+                message.Contains("500") ||
+                message.Contains("502") ||
+                message.Contains("503") ||
+                message.Contains("504") ||
+                message.Contains("529") ||
+                message.Contains("internal server error") ||
+                message.Contains("bad gateway") ||
+                message.Contains("gateway timeout") ||
+                message.Contains("too many requests") ||
+                message.Contains("service unavailable") ||
+                message.Contains("temporarily unavailable") ||
+                message.Contains("connection") ||
+                message.Contains("network") ||
+                message.Contains("response ended prematurely") ||
+                message.Contains("malformed") ||
+                message.Contains("invalid json") ||
+                message.Contains("structured output") ||
+                message.Contains("without writing document"))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private static readonly Regex RetryInSecondsRegex = new(@"retry in (\d+(?:\.\d+)?)\s*s", RegexOptions.IgnoreCase | RegexOptions.Compiled);
@@ -1173,28 +1269,24 @@ You MUST call the WriteDoc tool with the complete Markdown content. Do not finis
 
     /// <summary>
     /// Extracts all catalog paths and titles from the catalog JSON.
+    /// Uses <see cref="StructuredOutputRepair"/> to recover from fenced or slightly malformed JSON.
     /// </summary>
     private static List<(string Path, string Title)> GetAllCatalogPaths(string catalogJson)
     {
         var result = new List<(string, string)>();
 
-        try
-        {
-            var root = System.Text.Json.JsonSerializer.Deserialize<CatalogRoot>(
+        if (StructuredOutputRepair.TryExtractAndParseJson<CatalogRoot>(
                 catalogJson,
+                out var root,
+                out _,
                 new System.Text.Json.JsonSerializerOptions
                 {
-                    PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase
-                });
-
-            if (root?.Items != null)
-            {
-                CollectCatalogPaths(root.Items, result);
-            }
-        }
-        catch (System.Text.Json.JsonException)
+                    PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase,
+                    PropertyNameCaseInsensitive = true
+                })
+            && root?.Items != null)
         {
-            // Return empty list if JSON parsing fails
+            CollectCatalogPaths(root.Items, result);
         }
 
         return result;
@@ -1567,11 +1659,16 @@ You MUST call the WriteDoc tool with the complete Markdown content. Do not finis
         string targetLanguage,
         CancellationToken cancellationToken)
     {
-        // Parse the source catalog structure
-        var root = System.Text.Json.JsonSerializer.Deserialize<CatalogRoot>(sourceCatalogJson, new System.Text.Json.JsonSerializerOptions
-        {
-            PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase
-        });
+        // Parse the source catalog structure (tolerating fenced/repaired JSON)
+        StructuredOutputRepair.TryExtractAndParseJson<CatalogRoot>(
+            sourceCatalogJson,
+            out var root,
+            out _,
+            new System.Text.Json.JsonSerializerOptions
+            {
+                PropertyNamingPolicy = System.Text.Json.JsonNamingPolicy.CamelCase,
+                PropertyNameCaseInsensitive = true
+            });
 
         if (root?.Items == null || root.Items.Count == 0)
         {
@@ -1887,8 +1984,8 @@ Translated mind map:";
 
                 var result = contentBuilder.ToString().Trim();
 
-                // Strip any <think> tags
-                result = RemoveThinkTags(result);
+                // Strip any <think> tags and accidental markdown fences
+                result = StructuredOutputRepair.StripMarkdownFences(RemoveThinkTags(result));
 
                 if (inputTokens > 0 || outputTokens > 0)
                 {
@@ -1985,7 +2082,7 @@ Translated mind map:";
             
         if (File.Exists(Path.Combine(rootDir.FullName, "package.json")))
         {
-            var packageJson = File.ReadAllText(Path.Combine(rootDir.FullName, "package.json"));
+            var (packageJson, _) = GitTool.ReadTextWithFallback(Path.Combine(rootDir.FullName, "package.json"));
             if (packageJson.Contains("\"next\"") || packageJson.Contains("\"react\"") || 
                 packageJson.Contains("\"vue\"") || packageJson.Contains("\"angular\""))
                 types.Add("frontend");
@@ -2105,7 +2202,7 @@ Translated mind map:";
             {
                 try
                 {
-                    var content = File.ReadAllText(path);
+                    var (content, _) = GitTool.ReadTextWithFallback(path);
                     // Truncate if too long
                     if (content.Length > maxLength)
                     {
