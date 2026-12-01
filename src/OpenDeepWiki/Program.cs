@@ -12,6 +12,7 @@ using OpenDeepWiki.Infrastructure;
 using OpenDeepWiki.Services.Admin;
 using OpenDeepWiki.Services.Auth;
 using OpenDeepWiki.Services.Chat;
+using OpenDeepWiki.Services.Codemap;
 using OpenDeepWiki.Services.MindMap;
 using OpenDeepWiki.Services.Notifications;
 using OpenDeepWiki.Services.OAuth;
@@ -25,6 +26,9 @@ using OpenDeepWiki.Services.UserProfile;
 using OpenDeepWiki.Services.Wiki;
 using Scalar.AspNetCore;
 using Serilog;
+
+// Register legacy code pages (GB18030/GBK, Windows-1252, etc.) for non-UTF-8 file decoding fallback
+Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
 
 // Bootstrap logger for startup error capture
 Log.Logger = new LoggerConfiguration()
@@ -262,6 +266,19 @@ try
             {
                 options.Languages = languages;
             }
+
+            // Per-page retry config
+            var pageRetries = builder.Configuration["WIKI_PAGE_RETRIES"];
+            if (!string.IsNullOrWhiteSpace(pageRetries) && int.TryParse(pageRetries, out var parsedPageRetries) && parsedPageRetries >= 0)
+            {
+                options.PageRetries = parsedPageRetries;
+            }
+
+            var pageRetryBaseDelay = builder.Configuration["WIKI_PAGE_RETRY_BASE_DELAY_MS"];
+            if (!string.IsNullOrWhiteSpace(pageRetryBaseDelay) && int.TryParse(pageRetryBaseDelay, out var parsedPageRetryBaseDelay) && parsedPageRetryBaseDelay > 0)
+            {
+                options.PageRetryBaseDelayMs = parsedPageRetryBaseDelay;
+            }
         });
 
     // Register Prompt Plugin
@@ -311,6 +328,10 @@ try
     // Register translation service
     builder.Services.AddScoped<ITranslationService, TranslationService>();
     builder.Services.AddScoped<WikiHtmlExportService>();
+
+    // Register Codemap & CodeViewer services
+    builder.Services.AddSingleton<ICodemapClientFactory, AgentFactoryCodemapClientFactory>();
+    builder.Services.AddScoped<ICodemapService, CodemapService>();
 
     builder.Services.AddHostedService<RepositoryProcessingWorker>();
     builder.Services.AddHostedService<TranslationWorker>();
@@ -439,6 +460,7 @@ try
     app.MapSystemEndpoints();
     app.MapIncrementalUpdateEndpoints();
     app.MapMcpProviderEndpoints();
+    app.MapCodemapEndpoints();
 
     // Initialize database (create default data)
     using (var scope = app.Services.CreateScope())

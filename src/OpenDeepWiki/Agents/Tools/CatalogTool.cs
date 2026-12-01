@@ -77,16 +77,13 @@ JSON Format:
             return "ERROR: Catalog JSON cannot be empty. Please provide a valid JSON structure with an 'items' array.";
         }
 
-        // Validate JSON structure before writing
+        // Validate and repair JSON structure before writing
+        string normalizedCatalogJson;
         try
         {
-            var root = JsonSerializer.Deserialize<CatalogRoot>(catalogJson, JsonOptions);
-            if (root == null)
-            {
-                return "ERROR: Invalid catalog JSON format - deserialization returned null. Please check your JSON syntax.";
-            }
-
+            var root = StructuredOutputRepair.ExtractAndParseJson<CatalogRoot>(catalogJson, JsonOptions);
             ValidateCatalogStructure(root);
+            normalizedCatalogJson = JsonSerializer.Serialize(root, JsonOptions);
         }
         catch (JsonException ex)
         {
@@ -103,7 +100,7 @@ JSON Format:
 
         try
         {
-            await _storage.SetCatalogAsync(catalogJson, cancellationToken);
+            await _storage.SetCatalogAsync(normalizedCatalogJson, cancellationToken);
             return "SUCCESS: Catalog has been written successfully.";
         }
         catch (Exception ex)
@@ -145,16 +142,13 @@ nodeJson: {""title"": ""Updated Title"", ""path"": ""1-overview"", ""order"": 1,
             return "ERROR: Node JSON cannot be empty. Please provide valid JSON with title, path, order, and children fields.";
         }
 
-        // Validate node JSON structure before editing
+        // Validate and repair node JSON structure before editing
+        string normalizedNodeJson;
         try
         {
-            var node = JsonSerializer.Deserialize<CatalogItem>(nodeJson, JsonOptions);
-            if (node == null)
-            {
-                return "ERROR: Invalid node JSON format - deserialization returned null. Please check your JSON syntax.";
-            }
-
+            var node = StructuredOutputRepair.ExtractAndParseJson<CatalogItem>(nodeJson, JsonOptions);
             ValidateCatalogItem(node);
+            normalizedNodeJson = JsonSerializer.Serialize(node, JsonOptions);
         }
         catch (JsonException ex)
         {
@@ -171,7 +165,7 @@ nodeJson: {""title"": ""Updated Title"", ""path"": ""1-overview"", ""order"": 1,
 
         try
         {
-            await _storage.UpdateNodeAsync(path, nodeJson, cancellationToken);
+            await _storage.UpdateNodeAsync(path, normalizedNodeJson, cancellationToken);
             return $"SUCCESS: Catalog node '{path}' has been updated successfully.";
         }
         catch (Exception ex)

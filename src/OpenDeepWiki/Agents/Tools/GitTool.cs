@@ -7,12 +7,45 @@ using Microsoft.Extensions.AI;
 namespace OpenDeepWiki.Agents.Tools;
 
 /// <summary>
+/// Result of safely reading a full repository text file with encoding detection.
+/// </summary>
+public sealed record SafeFileReadResult(
+    string Path,
+    string Content,
+    string Encoding,
+    int LineCount);
+
+/// <summary>
 /// Unified AI Tool for repository file operations including read, search, and list.
 /// All file paths are relative to the repository root - actual filesystem paths are abstracted.
 /// </summary>
 public class GitTool
 {
+    private static readonly UTF8Encoding StrictUtf8 = new(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true);
+    private static readonly UnicodeEncoding StrictUtf16Le = new(bigEndian: false, byteOrderMark: false, throwOnInvalidBytes: true);
+    private static readonly UnicodeEncoding StrictUtf16Be = new(bigEndian: true, byteOrderMark: false, throwOnInvalidBytes: true);
+    private static readonly StringComparison PathComparison =
+        OperatingSystem.IsWindows() || OperatingSystem.IsMacOS()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+
+    /// <summary>
+    /// Maximum file size (5 MB) allowed for full safe file reads.
+    /// </summary>
+    private const long MaxSafeFileSizeBytes = 5 * 1024 * 1024;
+
+    /// <summary>
+    /// Number of leading bytes inspected for NUL bytes to detect binary files.
+    /// </summary>
+    private const int BinarySniffLength = 8192;
+
+    static GitTool()
+    {
+        Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+    }
+
     private readonly string _workingDirectory;
+    private readonly string _workingDirectoryWithSeparator;
     private readonly List<GitIgnoreRule> _gitIgnoreRules;
     private readonly HashSet<string> _readFiles = new(StringComparer.OrdinalIgnoreCase);
 
@@ -42,7 +75,16 @@ public class GitTool
             throw new ArgumentException("Working directory cannot be empty.", nameof(workingDirectory));
         }
 
-        _workingDirectory = Path.GetFullPath(workingDirectory);
+        _workingDirectory = Path.GetFullPath(workingDirectory)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        if (string.IsNullOrEmpty(_workingDirectory))
+        {
+            _workingDirectory = Path.GetPathRoot(Path.GetFullPath(workingDirectory)) ?? workingDirectory;
+        }
+
+        _workingDirectoryWithSeparator = _workingDirectory.EndsWith(Path.DirectorySeparatorChar)
+            ? _workingDirectory
+            : _workingDirectory + Path.DirectorySeparatorChar;
 
         if (!Directory.Exists(_workingDirectory))
         {
@@ -224,17 +266,19 @@ Usage:
 
         try
         {
-            var normalizedPath = NormalizePath(relativePath);
-            var fullPath = Path.GetFullPath(Path.Combine(_workingDirectory, normalizedPath));
-
-            if (!fullPath.StartsWith(_workingDirectory, StringComparison.OrdinalIgnoreCase))
+            if (!TryResolveSafePath(relativePath, out var normalizedPath, out var fullPath, out var pathError))
             {
-                return $"ERROR: Access denied. The path '{relativePath}' is outside the repository boundaries. Please use a path relative to the repository root.";
+                return $"ERROR: {pathError}";
             }
 
             if (!File.Exists(fullPath))
             {
                 return $"ERROR: File not found at path '{relativePath}'. Please verify the file path is correct and the file exists in the repository.";
+            }
+
+            if (IsBinaryFile(fullPath))
+            {
+                return $"ERROR: Binary file '{relativePath}' is not supported for text reading.";
             }
 
             var lines = await ReadFileLinesAsync(fullPath, normalizedPath, cancellationToken);
@@ -275,6 +319,373 @@ Usage:
         {
             return $"ERROR: Unexpected error reading file '{relativePath}': {ex.Message}";
         }
+    }
+
+    /// <summary>
+    /// Safely reads the complete text content of a repository file for viewers (e.g. CodeViewer).
+    /// Blocks path traversal, symlinks escaping the repository root, binary files, and oversized files,
+    /// and decodes non-UTF-8 files using UTF-8 -> GB18030 -> Windows-1252 -> Latin-1 fallback.
+    /// </summary>
+    /// <param name="relativePath">Path relative to the repository root.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    /// <returns>The file content, normalized path, detected encoding, and line count.</returns>
+    public async Task<SafeFileReadResult> ReadFullFileSafeAsync(
+        string relativePath,
+        CancellationToken cancellationToken = default)
+    {
+        if (!TryResolveSafePath(relativePath, out var normalizedPath, out var fullPath, out var pathError))
+        {
+            throw new ArgumentException(pathError, nameof(relativePath));
+        }
+
+        if (!File.Exists(fullPath))
+        {
+            throw new FileNotFoundException($"File not found: '{normalizedPath}'.", normalizedPath);
+        }
+
+        if (IsBinaryFile(fullPath))
+        {
+            throw new NotSupportedException($"Binary file '{normalizedPath}' cannot be displayed as text.");
+        }
+
+        var fileInfo = new FileInfo(fullPath);
+        if (fileInfo.Length > MaxSafeFileSizeBytes)
+        {
+            throw new NotSupportedException(
+                $"File '{normalizedPath}' exceeds the maximum allowed size of {MaxSafeFileSizeBytes / (1024 * 1024)} MB.");
+        }
+
+        var bytes = await File.ReadAllBytesAsync(fullPath, cancellationToken);
+        if (ContainsBinaryBytes(bytes))
+        {
+            throw new NotSupportedException($"Binary file '{normalizedPath}' cannot be displayed as text.");
+        }
+
+        var (content, encodingName) = DecodeBytesWithFallback(bytes);
+        var lineCount = CountLines(content);
+
+        return new SafeFileReadResult(normalizedPath, content, encodingName, lineCount);
+    }
+
+    /// <summary>
+    /// Reads a text file from disk using strict UTF-8 first, then GB18030/GBK,
+    /// Windows-1252, and Latin-1 fallbacks so non-UTF-8 files never fail or throw.
+    /// </summary>
+    public static (string Content, string EncodingName) ReadTextWithFallback(string fullPath)
+    {
+        var bytes = File.ReadAllBytes(fullPath);
+        return DecodeBytesWithFallback(bytes);
+    }
+
+    /// <summary>
+    /// Asynchronously reads a text file from disk using strict UTF-8 first, then GB18030/GBK,
+    /// Windows-1252, and Latin-1 fallbacks.
+    /// </summary>
+    public static async Task<(string Content, string EncodingName)> ReadTextWithFallbackAsync(
+        string fullPath,
+        CancellationToken cancellationToken = default)
+    {
+        var bytes = await File.ReadAllBytesAsync(fullPath, cancellationToken);
+        return DecodeBytesWithFallback(bytes);
+    }
+
+    /// <summary>
+    /// Decodes raw bytes as text using strict UTF-8 first (with BOM support),
+    /// then GB18030/GBK, then Windows-1252, and finally Latin-1 (lossless byte fallback).
+    /// </summary>
+    public static (string Content, string EncodingName) DecodeBytesWithFallback(byte[] bytes)
+    {
+        if (bytes.Length == 0)
+        {
+            return (string.Empty, "utf-8");
+        }
+
+        // Check for UTF-8 BOM (EF BB BF)
+        if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
+        {
+            try
+            {
+                return (StrictUtf8.GetString(bytes, 3, bytes.Length - 3), "utf-8");
+            }
+            catch (DecoderFallbackException)
+            {
+                // Fall through to fallback decoders
+            }
+        }
+
+        // Check for UTF-16 LE BOM (FF FE)
+        if (bytes.Length >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE)
+        {
+            try
+            {
+                return (StrictUtf16Le.GetString(bytes, 2, bytes.Length - 2), "utf-16le");
+            }
+            catch (DecoderFallbackException)
+            {
+                // Fall through to fallback decoders
+            }
+        }
+
+        // Check for UTF-16 BE BOM (FE FF)
+        if (bytes.Length >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF)
+        {
+            try
+            {
+                return (StrictUtf16Be.GetString(bytes, 2, bytes.Length - 2), "utf-16be");
+            }
+            catch (DecoderFallbackException)
+            {
+                // Fall through to fallback decoders
+            }
+        }
+
+        // 1. Strict UTF-8
+        try
+        {
+            return (StrictUtf8.GetString(bytes), "utf-8");
+        }
+        catch (DecoderFallbackException)
+        {
+            // Continue to legacy code pages
+        }
+
+        // 2. Strict GB18030 (superset of GBK / GB2312)
+        if (TryDecodeStrict(bytes, "GB18030", out var gb18030Text))
+        {
+            return (gb18030Text, "gb18030");
+        }
+
+        if (TryDecodeStrict(bytes, "GBK", out var gbkText))
+        {
+            return (gbkText, "gbk");
+        }
+
+        // 3. Strict Windows-1252
+        if (TryDecodeStrict(bytes, 1252, out var win1252Text))
+        {
+            return (win1252Text, "windows-1252");
+        }
+
+        // 4. Guaranteed lossless Latin-1 (ISO-8859-1) fallback — never throws
+        return (Encoding.Latin1.GetString(bytes), "iso-8859-1");
+    }
+
+    private static bool TryDecodeStrict(byte[] bytes, string encodingName, out string result)
+    {
+        try
+        {
+            var encoding = Encoding.GetEncoding(
+                encodingName,
+                EncoderFallback.ExceptionFallback,
+                DecoderFallback.ExceptionFallback);
+            result = encoding.GetString(bytes);
+            return true;
+        }
+        catch (Exception ex) when (ex is DecoderFallbackException or ArgumentException or NotSupportedException)
+        {
+            result = string.Empty;
+            return false;
+        }
+    }
+
+    private static bool TryDecodeStrict(byte[] bytes, int codePage, out string result)
+    {
+        try
+        {
+            var encoding = Encoding.GetEncoding(
+                codePage,
+                EncoderFallback.ExceptionFallback,
+                DecoderFallback.ExceptionFallback);
+            result = encoding.GetString(bytes);
+            return true;
+        }
+        catch (Exception ex) when (ex is DecoderFallbackException or ArgumentException or NotSupportedException)
+        {
+            result = string.Empty;
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Validates a user- or model-provided relative path and resolves it strictly inside the repository root.
+    /// Rejects empty paths, NUL bytes, rooted paths, '..' traversal segments, and symlinks escaping the root.
+    /// </summary>
+    private bool TryResolveSafePath(
+        string relativePath,
+        out string normalizedForwardSlashPath,
+        out string fullPath,
+        out string error)
+    {
+        normalizedForwardSlashPath = string.Empty;
+        fullPath = string.Empty;
+        error = string.Empty;
+
+        if (string.IsNullOrWhiteSpace(relativePath))
+        {
+            error = "Relative path cannot be empty.";
+            return false;
+        }
+
+        var trimmed = relativePath.Trim();
+        if (trimmed.Contains('\0'))
+        {
+            error = "Access denied. Invalid null byte in path.";
+            return false;
+        }
+
+        if (trimmed.StartsWith('/') || trimmed.StartsWith('\\') || Path.IsPathRooted(trimmed))
+        {
+            error = $"Access denied. Path '{relativePath}' must be relative to the repository root.";
+            return false;
+        }
+
+        // Reject Windows drive-letter prefixes (e.g. "C:foo") even on non-Windows hosts
+        if (trimmed.Length >= 2 && char.IsLetter(trimmed[0]) && trimmed[1] == ':')
+        {
+            error = $"Access denied. Path '{relativePath}' must be relative to the repository root.";
+            return false;
+        }
+
+        var rawSegments = trimmed.Replace('\\', '/').Split('/', StringSplitOptions.RemoveEmptyEntries);
+        var cleanSegments = new List<string>(rawSegments.Length);
+        foreach (var segment in rawSegments)
+        {
+            if (segment == "..")
+            {
+                error = $"Access denied. Path traversal ('..') is not allowed in '{relativePath}'.";
+                return false;
+            }
+
+            if (segment == ".")
+            {
+                continue;
+            }
+
+            cleanSegments.Add(segment);
+        }
+
+        if (cleanSegments.Count == 0)
+        {
+            error = "Relative path cannot point to the repository root directory itself.";
+            return false;
+        }
+
+        var relativeNative = Path.Combine(cleanSegments.ToArray());
+        var resolved = Path.GetFullPath(Path.Combine(_workingDirectory, relativeNative));
+
+        if (!resolved.StartsWith(_workingDirectoryWithSeparator, PathComparison))
+        {
+            error = $"Access denied. The path '{relativePath}' is outside the repository boundaries.";
+            return false;
+        }
+
+        // Guard against symlinks pointing outside the repository root
+        if (File.Exists(resolved))
+        {
+            var fileInfo = new FileInfo(resolved);
+            var linkTarget = fileInfo.ResolveLinkTarget(returnFinalTarget: true);
+            if (linkTarget != null)
+            {
+                var targetFullPath = Path.GetFullPath(linkTarget.FullName);
+                if (!targetFullPath.StartsWith(_workingDirectoryWithSeparator, PathComparison))
+                {
+                    error = $"Access denied. Symlink '{relativePath}' resolves outside the repository boundaries.";
+                    return false;
+                }
+            }
+        }
+
+        // Also check parent directory symlinks inside the workspace
+        var parentDir = Path.GetDirectoryName(resolved);
+        while (!string.IsNullOrEmpty(parentDir) &&
+               parentDir.Length > _workingDirectory.Length &&
+               parentDir.StartsWith(_workingDirectoryWithSeparator, PathComparison))
+        {
+            if (Directory.Exists(parentDir))
+            {
+                var dirInfo = new DirectoryInfo(parentDir);
+                var linkTarget = dirInfo.ResolveLinkTarget(returnFinalTarget: true);
+                if (linkTarget != null)
+                {
+                    var targetFullPath = Path.GetFullPath(linkTarget.FullName);
+                    if (!targetFullPath.Equals(_workingDirectory, PathComparison) &&
+                        !targetFullPath.StartsWith(_workingDirectoryWithSeparator, PathComparison))
+                    {
+                        error = $"Access denied. Directory symlink in '{relativePath}' resolves outside the repository boundaries.";
+                        return false;
+                    }
+                }
+            }
+            parentDir = Path.GetDirectoryName(parentDir);
+        }
+
+        normalizedForwardSlashPath = string.Join('/', cleanSegments);
+        fullPath = resolved;
+        return true;
+    }
+
+    /// <summary>
+    /// Detects binary content by inspecting leading bytes for NUL bytes (excluding UTF-16 BOM files).
+    /// </summary>
+    private static bool ContainsBinaryBytes(byte[] bytes)
+    {
+        if (bytes.Length == 0)
+        {
+            return false;
+        }
+
+        // UTF-16 BOM files legitimately contain NUL bytes
+        if (bytes.Length >= 2 &&
+            ((bytes[0] == 0xFF && bytes[1] == 0xFE) || (bytes[0] == 0xFE && bytes[1] == 0xFF)))
+        {
+            return false;
+        }
+
+        var checkLen = Math.Min(bytes.Length, BinarySniffLength);
+        for (int i = 0; i < checkLen; i++)
+        {
+            if (bytes[i] == 0)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static string[] SplitLines(string content)
+    {
+        if (string.IsNullOrEmpty(content))
+        {
+            return Array.Empty<string>();
+        }
+
+        var lines = new List<string>();
+        using var reader = new StringReader(content);
+        string? line;
+        while ((line = reader.ReadLine()) != null)
+        {
+            lines.Add(line);
+        }
+
+        return lines.ToArray();
+    }
+
+    private static int CountLines(string content)
+    {
+        if (string.IsNullOrEmpty(content))
+        {
+            return 0;
+        }
+
+        var count = 0;
+        using var reader = new StringReader(content);
+        while (reader.ReadLine() != null)
+        {
+            count++;
+        }
+
+        return count;
     }
 
     /// <summary>
@@ -482,17 +893,18 @@ Pattern Examples:
     }
 
     /// <summary>
-    /// Reads a file as lines. Jupyter notebooks are rendered into readable cells; anything else is read verbatim.
+    /// Reads a file as lines. Jupyter notebooks are rendered into readable cells; anything else is read verbatim
+    /// using UTF-8 -> GB18030 -> Windows-1252 -> Latin-1 fallback decoding.
     /// Falls back to raw content if a notebook cannot be parsed.
     /// </summary>
     private static async Task<string[]> ReadFileLinesAsync(string fullPath, string displayName, CancellationToken cancellationToken)
     {
+        var (text, _) = await ReadTextWithFallbackAsync(fullPath, cancellationToken);
         if (NotebookRenderer.IsNotebook(fullPath))
         {
-            var json = await File.ReadAllTextAsync(fullPath, cancellationToken);
             try
             {
-                return NotebookRenderer.Render(json, displayName);
+                return NotebookRenderer.Render(text, displayName);
             }
             catch (System.Text.Json.JsonException)
             {
@@ -500,20 +912,22 @@ Pattern Examples:
             }
         }
 
-        return await File.ReadAllLinesAsync(fullPath, cancellationToken);
+        return SplitLines(text);
     }
 
     /// <summary>
     /// Opens a file for line-based searching. Notebooks are searched in their rendered form so
     /// matches land on readable cell source rather than escaped JSON fragments.
+    /// Uses encoding fallback so non-UTF-8 files are searchable without garbling or throwing.
     /// </summary>
     private static TextReader OpenTextForSearch(string fullPath, string displayName)
     {
+        var (text, _) = ReadTextWithFallback(fullPath);
         if (NotebookRenderer.IsNotebook(fullPath))
         {
             try
             {
-                var rendered = NotebookRenderer.Render(File.ReadAllText(fullPath), displayName);
+                var rendered = NotebookRenderer.Render(text, displayName);
                 return new StringReader(string.Join('\n', rendered));
             }
             catch (System.Text.Json.JsonException)
@@ -522,7 +936,7 @@ Pattern Examples:
             }
         }
 
-        return new StreamReader(fullPath);
+        return new StringReader(text);
     }
 
     /// <summary>
@@ -691,7 +1105,8 @@ Glob Examples:
 
         try
         {
-            var lines = File.ReadAllLines(gitignorePath);
+            var (content, _) = ReadTextWithFallback(gitignorePath);
+            var lines = SplitLines(content);
             foreach (var line in lines)
             {
                 var trimmedLine = line.Trim();

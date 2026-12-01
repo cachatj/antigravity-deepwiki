@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.AI;
 using OpenDeepWiki.EFCore;
 using OpenDeepWiki.Entities;
+using OpenDeepWiki.Services.Wiki;
 
 namespace OpenDeepWiki.Agents.Tools;
 
@@ -59,6 +60,8 @@ Usage:
         {
             return "ERROR: Mind map content cannot be empty. Please provide hierarchical content using # ## ### for levels.";
         }
+
+        content = StructuredOutputRepair.StripMarkdownFences(content);
 
         // Validate format - should contain at least one # header
         if (!content.Contains('#'))
