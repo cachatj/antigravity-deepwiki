@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi, afterEach } from 'vitest'
 import {
   CONTINUE_RESEARCH_PROMPT,
   MAX_RESEARCH_ITERATIONS,
@@ -9,6 +9,7 @@ import {
   isContinueResearchPrompt,
   isResearchConclusionContent,
   parseSSELine,
+  streamChat,
   type DocContext,
   type ResearchStageInfo,
 } from '@/lib/chat-api'
@@ -220,6 +221,83 @@ describe('Deep Research chat helpers', () => {
       expect(
         getNextResearchIteration({ iteration: 5, maxIterations: 5, topic: 'X', isFinal: true })
       ).toBe(5)
+    })
+  })
+
+  describe('streamChat mid-stream abort cancellation', () => {
+    afterEach(() => {
+      vi.restoreAllMocks()
+    })
+
+    it('cancels the active stream reader immediately when AbortSignal fires mid-stream', async () => {
+      const encoder = new TextEncoder()
+      let streamCancelled = false
+
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(
+            encoder.encode(
+              'data: {"type":"research_stage","data":{"iteration":1,"maxIterations":5,"topic":"Auth","isFinal":false}}\n\n'
+            )
+          )
+          // Intentionally keep stream open with no further chunks until cancelled
+        },
+        cancel() {
+          streamCancelled = true
+        },
+      })
+
+      vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+        new Response(body, {
+          status: 200,
+          headers: { 'Content-Type': 'text/event-stream' },
+        })
+      )
+
+      const abortController = new AbortController()
+      const request = buildChatRequest({
+        messages: [makeMessage('user', 'How does auth work?')],
+        modelId: 'model-1',
+        context: baseContext,
+        mode: 'deep_research',
+        researchIteration: 1,
+      })
+
+      const generator = streamChat(request, {
+        signal: abortController.signal,
+        maxRetries: 0,
+      })
+
+      const first = await generator.next()
+      expect(first.done).toBe(false)
+      expect(first.value).toEqual({
+        type: 'research_stage',
+        data: {
+          iteration: 1,
+          maxIterations: 5,
+          topic: 'Auth',
+          isFinal: false,
+        },
+      })
+
+      // Begin waiting on the next chunk, then trigger Stop (abort) mid-stream
+      const pendingNext = generator.next()
+      abortController.abort()
+
+      const second = await pendingNext
+      expect(streamCancelled).toBe(true)
+      expect(second.done).toBe(false)
+      expect(second.value).toEqual({
+        type: 'error',
+        data: {
+          code: 'ABORTED',
+          message: 'Request cancelled',
+          retryable: false,
+        },
+      })
+
+      const end = await generator.next()
+      expect(end.done).toBe(true)
     })
   })
 })

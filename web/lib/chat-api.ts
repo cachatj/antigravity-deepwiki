@@ -529,12 +529,35 @@ export async function* streamChat(
       
       const decoder = new TextDecoder()
       let buffer = ''
+      let readerCancelled = false
+      const cancelReader = async () => {
+        if (readerCancelled) {
+          return
+        }
+        readerCancelled = true
+        try {
+          await reader.cancel()
+        } catch {
+          // Ignore errors when the stream is already closed or errored
+        }
+      }
+      const handleStreamAbort = () => {
+        void cancelReader()
+      }
+
+      if (signal) {
+        if (signal.aborted) {
+          handleStreamAbort()
+        } else {
+          signal.addEventListener('abort', handleStreamAbort, { once: true })
+        }
+      }
       
       try {
         while (true) {
-          // Check if cancelled
+          // Check if cancelled before awaiting the next chunk
           if (signal?.aborted) {
-            reader.releaseLock()
+            await cancelReader()
             yield {
               type: 'error',
               data: {
@@ -547,6 +570,20 @@ export async function* streamChat(
           }
           
           const { done, value } = await reader.read()
+
+          // Check if cancelled while waiting for reader.read()
+          if (signal?.aborted) {
+            await cancelReader()
+            yield {
+              type: 'error',
+              data: {
+                code: 'ABORTED',
+                message: 'Request cancelled',
+                retryable: false,
+              },
+            }
+            return
+          }
           
           if (done) {
             break
@@ -588,6 +625,10 @@ export async function* streamChat(
         return
         
       } finally {
+        signal?.removeEventListener('abort', handleStreamAbort)
+        if (signal?.aborted) {
+          await cancelReader()
+        }
         reader.releaseLock()
       }
       
