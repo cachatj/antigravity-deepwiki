@@ -1,0 +1,76 @@
+---
+title: "AI providers"
+description: "Configure Google Gemini, OpenAI, Azure OpenAI, Anthropic or any OpenAI-compatible endpoint for wiki generation and chat in Antigravity DeepWiki."
+---
+
+Every AI call in the API goes through one of two clients, chosen by the request type you set:
+
+- **Gemini** uses the native Google Gen AI client. It needs only an API key and a model name, and ignores any endpoint.
+- **Every other request type** uses an OpenAI-compatible chat completions client pointed at the endpoint you set.
+
+## Request types
+
+Set a request type with `WIKI_CATALOG_REQUEST_TYPE`, `WIKI_CONTENT_REQUEST_TYPE`, `WIKI_TRANSLATION_REQUEST_TYPE` or `CHAT_REQUEST_TYPE`. Values are case-insensitive.
+
+| Value | Client | Notes |
+| --- | --- | --- |
+| `Gemini` | Google Gen AI | Default for all wiki generation steps. When the model name is empty, the API uses `gemini-3.8-flash`. |
+| `OpenAI` | OpenAI-compatible | Default for `CHAT_REQUEST_TYPE` when it's unset. |
+| `AzureOpenAI` | OpenAI-compatible | Set the endpoint to your Azure OpenAI base URL. |
+| `Anthropic` | OpenAI-compatible | Set the endpoint to an OpenAI-compatible base URL for Anthropic. |
+| `OpenAIResponses` | OpenAI-compatible | Uses the same chat completions client as `OpenAI`. |
+
+When an endpoint is empty, the API falls back to `ENDPOINT`, then to `https://api.routin.ai/v1`. The OpenAI-compatible client appends the chat completions path to the endpoint, so set a base URL such as `https://api.openai.com/v1`, not a full request path.
+
+## Use Gemini (default)
+
+The default `compose.yaml` generates wikis with Gemini. Set `GOOGLE_API_KEY` in `.env`, and `compose.yaml` passes it to both steps:
+
+```yaml compose.yaml
+services:
+  opendeepwiki:
+    environment:
+      - WIKI_CATALOG_MODEL=gemini-3.8-flash
+      - WIKI_CATALOG_API_KEY=${GOOGLE_API_KEY}
+      - WIKI_CATALOG_REQUEST_TYPE=Gemini
+      - WIKI_CONTENT_MODEL=gemini-3.8-flash
+      - WIKI_CONTENT_API_KEY=${GOOGLE_API_KEY}
+      - WIKI_CONTENT_REQUEST_TYPE=Gemini
+      - WIKI_PARALLEL_COUNT=3
+```
+
+The Gemini client sends prompts as system instructions and keeps Gemini's thought signatures across tool calls, which Gemini 3 models require. When Gemini stops for a reason other than a normal finish, such as `SAFETY`, `MAX_TOKENS` or `MALFORMED_FUNCTION_CALL`, the API logs the reason instead of returning an empty page. Check `make logs` if pages come back empty.
+
+Each content agent reads many files, so parallel agents use a lot of input tokens per minute. If you hit Gemini rate limits, lower `WIKI_PARALLEL_COUNT`.
+
+## Use an OpenAI-compatible provider
+
+To generate wikis with OpenAI, set the request type, model, endpoint and key for each step:
+
+```yaml compose.yaml
+services:
+  opendeepwiki:
+    environment:
+      - WIKI_CATALOG_MODEL=your-catalog-model
+      - WIKI_CATALOG_REQUEST_TYPE=OpenAI
+      - WIKI_CATALOG_ENDPOINT=https://api.openai.com/v1
+      - WIKI_CATALOG_API_KEY=${OPENAI_API_KEY}
+      - WIKI_CONTENT_MODEL=your-content-model
+      - WIKI_CONTENT_REQUEST_TYPE=OpenAI
+      - WIKI_CONTENT_ENDPOINT=https://api.openai.com/v1
+      - WIKI_CONTENT_API_KEY=${OPENAI_API_KEY}
+```
+
+Then add `OPENAI_API_KEY` to `.env`. The same pattern works for any service that exposes an OpenAI-compatible chat completions API, including self-hosted model servers: set the request type to `OpenAI` and the endpoint to the server's base URL.
+
+## Mix providers
+
+Because each step has its own settings, you can use a fast, low-cost model for the catalog and a stronger model for page content, or send them to different providers. Translation inherits the content step's model, endpoint and key unless you set the `WIKI_TRANSLATION_*` variables.
+
+## Chat assistant models
+
+The chat assistant in the web app uses model configurations you manage in the admin panel, not the `WIKI_*` variables. A model configuration's provider can be `OpenAI`, `OpenAIResponses`, `Anthropic` or `AzureOpenAI`. Any other value, including `Gemini`, is treated as `OpenAI`. Empty keys and endpoints on a model configuration fall back to `CHAT_API_KEY` and `ENDPOINT`.
+
+The MCP `SearchDoc` tool also uses an active model configuration to summarize search results. See [MCP server](/guide/mcp-server).
+
+See [Configuration](/guide/configuration) for the full list of variables.

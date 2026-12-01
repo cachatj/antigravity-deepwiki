@@ -1,0 +1,56 @@
+---
+title: "MCP server"
+description: "Connect Claude, Cursor and other MCP clients to Antigravity DeepWiki to search a repository's wiki and read its code."
+---
+
+The API includes a Model Context Protocol (MCP) server. AI coding tools that support MCP can use it to search a generated wiki, browse the repository's directory tree and read files.
+
+The server is on by default. Set `MCP_ENABLED=false` on the `opendeepwiki` service to turn it off.
+
+## Server URL
+
+Each MCP connection is scoped to one repository. Put the owner and repository name in the URL:
+
+```text
+http://localhost:8080/api/mcp/{owner}/{repo}
+```
+
+Use the same owner and repository name as the wiki's URL in the web app. For example, the wiki at `http://localhost:3000/local/my-project` uses `http://localhost:8080/api/mcp/local/my-project`.
+
+The server uses the MCP HTTP transport. The API also serves `/api/mcp` without a repository, but every tool on that path returns an error asking you to call `/api/mcp/{owner}/{repo}`.
+
+The web app's MCP page (`http://localhost:3000/mcp`) shows the repository-scoped URL with ready-made configuration snippets for Claude Desktop and Cursor.
+
+## Connect a client
+
+For clients that accept an HTTP MCP server URL, such as Cursor, add an entry like this to the client's MCP configuration:
+
+```json .cursor/mcp.json
+{
+  "mcpServers": {
+    "deepwiki-my-project": {
+      "url": "http://localhost:8080/api/mcp/local/my-project"
+    }
+  }
+}
+```
+
+Add one entry per repository you want the client to reach.
+
+## Tools
+
+| Tool | Parameters | What it returns |
+| --- | --- | --- |
+| `SearchDoc` | `query` (required), `maxResults` (default `5`, maximum `20`), `language` (default `en`) | Wiki pages whose title or content contains the query, each with its path, matching line and a snippet, plus an AI summary of the results. |
+| `GetRepoStructure` | `path` (optional subdirectory), `maxDepth` (default `3`), `maxEntries` (default `200`) | The repository's directory tree. |
+| `ReadFile` | `path` (required, relative to the repository root), `offset` (default `1`), `limit` (default `2000` lines) | File content with line numbers. |
+
+`GetRepoStructure` and `ReadFile` read the clone at `REPOSITORIES_DIRECTORY/<owner>/<repo>/tree` on the API server. Repositories you submitted as a local directory aren't cloned there, so for those repositories these two tools return `Repository workspace not found on server`. `SearchDoc` still works because it searches the stored wiki.
+
+`SearchDoc` builds its summary with an active model configuration from the admin panel. It uses the model linked to the first active MCP provider, otherwise the default model configuration. Without any active model configuration, results come back without a summary.
+
+## Security
+
+The MCP endpoints don't require authentication in this build. Anyone who can reach port `8080` can search your wikis and read files from your repositories. Keep the API on `localhost` or behind your own access control.
+
+The API logs each MCP tool call, and the admin panel shows MCP usage statistics.

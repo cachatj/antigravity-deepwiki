@@ -1,0 +1,54 @@
+---
+title: "Export a wiki"
+description: "Download a generated wiki from Antigravity DeepWiki as a self-contained HTML site you can browse offline or host anywhere."
+---
+
+You can download any generated wiki as a ZIP archive of static HTML pages. The export works offline: it bundles its own scripts and styles, so you can open it from disk or host it on any static file server.
+
+## Export from the web app
+
+Open the wiki at `http://localhost:3000/<owner>/<repo>`, pick the branch and language you want, and click the export button. The browser downloads a file named:
+
+```text
+<owner>-<repo>-<branch>-<language>.zip
+```
+
+## What the archive contains
+
+| Path | Contents |
+| --- | --- |
+| `index.html` | A copy of the wiki's first page, with the full navigation. |
+| `pages/` | One HTML file per wiki page, in folders that follow the catalog. |
+| `assets/` | Bundled Mermaid, highlight.js and light and dark highlight.js themes. |
+
+Every page includes:
+
+- A sidebar with the wiki's table of contents and a filter box.
+- Breadcrumbs, previous and next links, and a light and dark theme toggle.
+- Mermaid diagrams, rendered in the browser from `mermaid` code blocks.
+- Syntax-highlighted code blocks with a copy button.
+
+Unzip the archive and open `index.html` to browse it.
+
+## Export with the API
+
+The web app calls this endpoint, which you can also call directly:
+
+```bash
+curl -L -o wiki.zip \
+  -H "Authorization: Bearer <token>" \
+  "http://localhost:8080/api/v1/repos/<owner>/<repo>/export?branch=main&lang=en"
+```
+
+| Query parameter | Description |
+| --- | --- |
+| `branch` | Branch to export. Optional. When omitted or not found, the API uses `main`, then `master`, then the oldest branch. |
+| `lang` | Language code to export. Optional. When omitted or not found, the API uses the branch's default language. |
+
+The endpoint requires an authenticated request. Get a token by sending your email and password to `POST /api/auth/login`, and use the `data.accessToken` value from the response. See [API overview](/guide/api-overview#authentication).
+
+## Limits
+
+- **Rate limit.** Outside the `Development` environment, you can export each combination of repository, branch and language once every 5 minutes. A second request within that window returns `400 Bad Request` with the number of minutes to wait.
+- **Concurrency.** The API runs at most 10 exports at once. Extra requests return `400 Bad Request`.
+- **Empty wikis.** If the branch and language have no generated pages yet, the API returns `404 Not Found`.

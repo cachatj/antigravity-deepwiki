@@ -1,0 +1,88 @@
+---
+title: "Architecture"
+description: "How the Antigravity DeepWiki API, web app, database, background workers, AI agents and prompt templates work together to generate a wiki."
+---
+
+Antigravity DeepWiki runs as two Docker Compose services, `opendeepwiki` (the API) and `web` (the frontend), backed by one database and a data volume.
+
+```mermaid
+flowchart LR
+  Browser -->|":3000"| Web["web (Next.js)"]
+  Web -->|"/api/* via API_PROXY_URL"| API["opendeepwiki (ASP.NET Core, :8080)"]
+  MCP["MCP clients"] -->|"/api/mcp/{owner}/{repo}"| API
+  API --> DB[("SQLite or PostgreSQL")]
+  API --> Repos["/data: cloned repositories"]
+  API --> LLM["AI providers"]
+```
+
+## Components
+
+### Web app
+
+The `web/` directory is a Next.js App Router app. It renders the home page and repository submission form, the wiki reader at `/<owner>/<repo>`, the MCP page, the chat assistant and the admin panel under `/admin`. A catch-all route handler forwards every `/api/*` request to the API at `API_PROXY_URL`, which it reads at runtime.
+
+### API
+
+The `src/OpenDeepWiki/` project is an ASP.NET Core minimal API on .NET 10. It contains:
+
+| Folder | Purpose |
+| --- | --- |
+| `Endpoints/` | Route groups for auth, admin, chat, embeds, incremental updates, organizations and system info. |
+| `Services/` | Repository, wiki, translation, mind map, chat assistant, admin and user services. Some services map their own routes. |
+| `Agents/` | The `AgentFactory` that builds AI clients, the agent runner, the native Gemini client and the agent tools. |
+| `MCP/` | The MCP server tools and usage logging. |
+| `Chat/` | Chat platform integrations (Slack, Feishu, QQ and WeChat webhooks) with message queueing and sessions. |
+| `prompts/` | Prompt templates for the AI agents. |
+| `Infrastructure/` | Database registration, startup data seeding and Serilog logging. |
+
+### Database
+
+The API uses EF Core with a provider chosen at startup: `src/EFCore/OpenDeepWiki.Sqlite` or `src/EFCore/OpenDeepWiki.Postgresql`. Entities live in `src/OpenDeepWiki.Entities`. The database stores repositories, branches, languages, the wiki catalog and pages, processing logs, users and roles, system settings, model configurations and usage statistics. See [Configuration](/guide/configuration#database) to choose a provider.
+
+On startup, the API seeds default roles, a default admin account and the system settings.
+
+### Cache
+
+The `framework/` projects provide a cache abstraction with an in-memory implementation. The API uses it for locks and rate limits, such as the export limits.
+
+## How a wiki is generated
+
+Background workers in the API do the work. Submitting a repository only queues it.
+
+<Steps>
+  <Step title="Queue">
+    `POST /api/v1/repositories/submit` stores the repository with status `Pending`.
+  </Step>
+  <Step title="Prepare the workspace">
+    The repository processing worker checks for pending repositories every 30 seconds. It clones or pulls the repository into `REPOSITORIES_DIRECTORY/<owner>/<repo>/tree`. When the Git URL is an absolute path to a directory inside the container, it uses that directory as-is.
+  </Step>
+  <Step title="Generate the catalog">
+    A catalog agent reads the repository with the `ListFiles`, `ReadFile` and `Grep` tools and writes the wiki's table of contents with `WriteCatalog`. It uses the `WIKI_CATALOG_*` settings.
+  </Step>
+  <Step title="Generate the pages">
+    Content agents write one page per catalog entry with the `WriteDoc` tool, running up to `WIKI_PARALLEL_COUNT` agents at once. They use the `WIKI_CONTENT_*` settings.
+  </Step>
+  <Step title="Mind map and translations">
+    The mind map worker builds a mind map for each finished wiki. The translation worker translates the wiki into the other languages in `WIKI_LANGUAGES`.
+  </Step>
+  <Step title="Incremental updates">
+    The incremental update worker checks repositories on a schedule (every 60 minutes per repository by default). When the commit changed, it passes the changed files to an update agent that edits the affected pages.
+  </Step>
+</Steps>
+
+Each step writes processing logs, which the web app shows while a repository is generating. They're also available from `GET /api/v1/repos/{owner}/{repo}/processing-logs`.
+
+## Prompts
+
+The agents' instructions are Markdown files in `src/OpenDeepWiki/prompts/`:
+
+| File | Used by |
+| --- | --- |
+| `catalog-generator.md` | Catalog generation |
+| `content-generator.md` | Page generation |
+| `incremental-updater.md` | Incremental updates |
+| `mindmap-generator.md` | Mind map generation |
+
+The API reads a prompt file by name each time an agent runs, and replaces `{{variable}}` placeholders with values for the current repository, such as `{{repository_name}}`, `{{language}}` and `{{file_tree}}`. The build copies `prompts/` into the output folder, so in Docker the prompts are part of the image. After you edit a prompt, rebuild the API image with `make build-backend`, then run `make up` to restart it.
+
+The prompts folder defaults to `prompts`, resolved against the application directory first and then the working directory. To use a different folder, set `WikiGenerator__PromptsDirectory` on the `opendeepwiki` service.

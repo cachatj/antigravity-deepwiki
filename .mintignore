@@ -1,0 +1,27 @@
+# Mintlify only builds the pages in guide/ (see docs.json).
+# Everything below is application code or non-Mintlify markdown.
+
+# Upstream fumadocs site (not the Mintlify site)
+docs/
+
+# Application code
+web/
+src/
+api/
+framework/
+tests/
+test/
+public/
+node_modules/
+
+# Internal notes and prompts
+jc_dev_prompts/
+.github/
+
+# Root markdown that is not part of the Mintlify site
+README*.md
+AGENTS.md
+CLAUDE.md
+GEMINI.md
+Ollama-instruction.md
+*implementation_plan*.md

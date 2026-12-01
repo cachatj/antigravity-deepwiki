@@ -1,0 +1,48 @@
+---
+title: "Introduction"
+description: "Antigravity DeepWiki turns code repositories into AI-generated wikis you can browse, chat with, export and query over MCP."
+---
+
+Antigravity DeepWiki is a self-hosted fork of OpenDeepWiki. You point it at a Git repository or a local directory, and AI agents read the code and write a structured wiki for it: a table of contents (the catalog) and one page per catalog entry.
+
+The product has two parts that run together with Docker Compose:
+
+- **API** (`src/OpenDeepWiki`): an ASP.NET Core service on port `8080` that clones repositories, runs the AI agents, stores the wiki and serves the REST API and MCP server.
+- **Web app** (`web/`): a Next.js frontend on port `3000` where you submit repositories, read wikis, chat with the assistant and manage settings.
+
+## Features
+
+- **Wiki generation from code.** A catalog agent plans the wiki structure, then content agents write each page in parallel using tools that list, read and search the repository.
+- **Public, private and local repositories.** Submit a Git URL, add credentials for private repositories, or point at a directory mounted into the container.
+- **Separate models per task.** Configure the catalog, content and translation steps with their own model, provider, endpoint and API key. Google Gemini is the default for wiki generation.
+- **Mind maps and translations.** Background workers generate a mind map for each wiki and translate it into any extra languages you configure.
+- **Incremental updates.** A background worker checks repositories for new commits and passes the changed files to an update agent, so the wiki follows the code.
+- **Offline HTML export.** Download any wiki as a ZIP archive of static HTML pages with Mermaid diagrams and syntax highlighting.
+- **MCP server.** Give AI coding tools repository-scoped tools to search the wiki, browse the directory tree and read files.
+- **Chat assistant.** Ask questions about a repository in the web app, share conversations or embed the assistant in other sites.
+- **SQLite or PostgreSQL.** SQLite is the default and needs no extra service.
+
+## What this fork changes
+
+Compared with upstream OpenDeepWiki, this fork adds a native Gemini client, generates wikis from local directories without cloning, exports wikis as self-contained HTML sites and defaults to English.
+
+<Note>
+The repository also contains code from an earlier Python project (`api/`, the root `package.json`, `src/app/` and `src/components/`). Docker Compose and the .NET solution don't use it, and these docs don't cover it.
+</Note>
+
+## Next steps
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/guide/quickstart">
+    Run the API and web app with Docker Compose and generate your first wiki.
+  </Card>
+  <Card title="Configuration" icon="sliders" href="/guide/configuration">
+    Every environment variable the API reads, and where to set it.
+  </Card>
+  <Card title="AI providers" icon="microchip" href="/guide/ai-providers">
+    Use Gemini, OpenAI, Azure OpenAI, Anthropic or another compatible endpoint.
+  </Card>
+  <Card title="Architecture" icon="sitemap" href="/guide/architecture">
+    How the API, web app, database, agents and prompts fit together.
+  </Card>
+</CardGroup>

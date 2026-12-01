@@ -1,0 +1,118 @@
+---
+title: "Configuration"
+description: "Environment variables and settings for the Antigravity DeepWiki API and web app: AI models, parallelism, languages, database and storage."
+---
+
+The API reads its configuration from three places: `src/OpenDeepWiki/appsettings.json`, a `.env` file, and process environment variables. With Docker Compose, you set most values in the `environment` list of the `opendeepwiki` service in `compose.yaml`.
+
+## How values are resolved
+
+- **`.env` loading.** At startup the API looks for a `.env` file in the working directory, then the application directory, then your home directory, and loads the first one it finds. With Docker Compose, the `env_file: .env` entry also passes the root `.env` file into the container.
+- **Compose `environment` wins over `env_file`.** A variable listed under `environment` in `compose.yaml` overrides the same name in `.env`. The default `compose.yaml` lists every wiki model setting, so edit `compose.yaml` to change them.
+- **`appsettings.json` wins over some fallback variables.** For the database and the JWT key, the API uses the value in `appsettings.json` first and reads the plain environment variable only when that setting is empty. To override these settings, use the ASP.NET Core double-underscore form, such as `ConnectionStrings__Default`. Each case is noted in the tables below.
+- **Admin settings.** On first start, the API copies the `WIKI_*` values into the system settings table. When you save settings in the admin panel at `/admin/settings`, the API applies the stored values to the running process. On the next restart, environment variables apply again.
+
+## Wiki generation
+
+Wiki generation has three steps, and each has its own model, provider, endpoint and API key. Any endpoint, API key or request type you leave empty falls back to the [chat defaults](#chat-defaults).
+
+### Catalog
+
+The catalog step plans the wiki's table of contents. The mind map step uses the same model and provider settings.
+
+| Variable | Default in `compose.yaml` | Description |
+| --- | --- | --- |
+| `WIKI_CATALOG_MODEL` | `gemini-3.8-flash` | Model name for catalog generation. |
+| `WIKI_CATALOG_REQUEST_TYPE` | `Gemini` | Provider type. See [AI providers](/guide/ai-providers). Defaults to `Gemini` when unset. |
+| `WIKI_CATALOG_API_KEY` | `${GOOGLE_API_KEY}` | API key for the catalog provider. |
+| `WIKI_CATALOG_ENDPOINT` | Not set | Base URL for OpenAI-compatible providers. Gemini ignores it. |
+
+### Content
+
+The content step writes each wiki page.
+
+| Variable | Default in `compose.yaml` | Description |
+| --- | --- | --- |
+| `WIKI_CONTENT_MODEL` | `gemini-3.8-flash` | Model name for page generation. |
+| `WIKI_CONTENT_REQUEST_TYPE` | `Gemini` | Provider type. Defaults to `Gemini` when unset. |
+| `WIKI_CONTENT_API_KEY` | `${GOOGLE_API_KEY}` | API key for the content provider. |
+| `WIKI_CONTENT_ENDPOINT` | Not set | Base URL for OpenAI-compatible providers. Gemini ignores it. |
+
+<Warning>
+Always set `WIKI_CATALOG_MODEL` and `WIKI_CONTENT_MODEL`. When they're missing, the API uses the model names in the `WikiGenerator` section of `appsettings.json`, which are not Gemini models.
+</Warning>
+
+### Translation
+
+The translation step translates a finished wiki into the extra languages in `WIKI_LANGUAGES`. None of these variables are set in the default `compose.yaml`.
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `WIKI_TRANSLATION_MODEL` | Value of `WIKI_CONTENT_MODEL` | Model name for translation. |
+| `WIKI_TRANSLATION_REQUEST_TYPE` | `Gemini` | Provider type for translation. |
+| `WIKI_TRANSLATION_API_KEY` | Value of `WIKI_CONTENT_API_KEY` | API key for translation. |
+| `WIKI_TRANSLATION_ENDPOINT` | Value of `WIKI_CONTENT_ENDPOINT` | Base URL for OpenAI-compatible providers. |
+
+### Throughput and languages
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `WIKI_PARALLEL_COUNT` | `5` in code, `3` in `compose.yaml` | How many pages the content step writes at once. Lower it if your provider returns rate-limit errors. |
+| `WIKI_MAX_TOOL_ROUND_TRIPS` | `60` | Maximum model and tool round trips in one agent run. Raise it if large repositories stop before pages are written. |
+| `WIKI_LANGUAGES` | `en` | Comma-separated language codes. The API generates the wiki in the language you pick when you submit the repository, then translates it into each other code in this list. |
+
+The admin settings page also exposes output token limits, timeouts, retry counts, README length and directory tree depth.
+
+## Chat defaults
+
+These variables configure the chat features and act as the fallback for every AI client whose own key, endpoint or request type is empty.
+
+| Variable | Default in `compose.yaml` | Description |
+| --- | --- | --- |
+| `CHAT_API_KEY` | `${CLAUDE_API_KEY}` | Fallback API key. |
+| `CHAT_REQUEST_TYPE` | `Anthropic` | Fallback provider type. When unset, the API uses `OpenAI`. |
+| `ENDPOINT` | `https://api.anthropic.com/v1/messages` | Fallback base URL for OpenAI-compatible providers. When unset, the API uses `https://api.routin.ai/v1`. |
+
+The chat assistant uses the model configurations you manage in the admin panel. Any key, endpoint or provider left empty on a model configuration falls back to these variables.
+
+## Database
+
+| Setting | Default | Description |
+| --- | --- | --- |
+| `Database__Type` | `sqlite` (from `appsettings.json`) | `sqlite` or `postgresql` (`postgres` also works). |
+| `ConnectionStrings__Default` | `Data Source=/data/opendeepwiki.db` (from `appsettings.json`) | Connection string for the selected database. |
+| `DB_TYPE` | `sqlite` in `compose.yaml` | Fallback for `Database:Type`. Only used when `appsettings.json` doesn't set a type. |
+| `CONNECTION_STRING` | `Data Source=/data/opendeepwiki.db` in `compose.yaml` | Fallback for `ConnectionStrings:Default`. Only used when `appsettings.json` doesn't set one. |
+
+To switch to PostgreSQL, add the double-underscore variables to the `opendeepwiki` service:
+
+```yaml compose.yaml
+services:
+  opendeepwiki:
+    environment:
+      - Database__Type=postgresql
+      - ConnectionStrings__Default=Host=postgres;Database=opendeepwiki;Username=opendeepwiki;Password=your-password
+```
+
+The default `compose.yaml` doesn't include a PostgreSQL service. Add one or point the connection string at an existing server.
+
+## Storage, server and features
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `REPOSITORIES_DIRECTORY` | `/data` | Where the API clones repositories. Each repository goes into `<owner>/<repo>/tree` under this directory. |
+| `URLS` | `http://+:8080` in `compose.yaml` | Address the API listens on. |
+| `ASPNETCORE_ENVIRONMENT` | `Production` in `compose.yaml` | `Development` enables the OpenAPI document and Scalar UI and turns off the export rate limit. |
+| `Jwt__SecretKey` | Placeholder in `appsettings.json` | Key that signs login tokens. Set your own long random value. `JWT_SECRET_KEY` is only read when `appsettings.json` has no key. |
+| `MCP_ENABLED` | `true` | Set to `false` to turn off the [MCP server](/guide/mcp-server). |
+
+## Web app
+
+The `web` service reads these variables at runtime:
+
+| Variable | Default in `compose.yaml` | Description |
+| --- | --- | --- |
+| `API_PROXY_URL` | `http://opendeepwiki:8080` | URL of the API. The web app forwards every `/api/*` request to it. |
+| `NODE_ENV` | `production` | Node.js environment. |
+
+When you run the web app outside Docker, set `API_PROXY_URL` in the environment or in a `.env.local` or `.env` file in `web/`, for example `http://localhost:8080`.
