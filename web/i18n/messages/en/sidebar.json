@@ -9,5 +9,6 @@
   "mcp": "MCP Services",
   "github": "GitHub",
   "feishu": "Feishu",
-  "scanQrCode": "Scan to follow Feishu"
+  "scanQrCode": "Scan to follow Feishu",
+  "codemap": "Codemap"
 }

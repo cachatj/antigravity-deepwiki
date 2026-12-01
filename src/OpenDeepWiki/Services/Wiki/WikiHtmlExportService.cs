@@ -30,6 +30,7 @@ public class WikiHtmlExportService(ILogger<WikiHtmlExportService> logger)
 
     private static readonly MarkdownPipeline Pipeline = new MarkdownPipelineBuilder()
         .UseAdvancedExtensions()
+        .UseMathematics()
         .UseYamlFrontMatter()
         .UseAutoIdentifiers()
         .Build();
@@ -318,6 +319,7 @@ public class WikiHtmlExportService(ILogger<WikiHtmlExportService> logger)
         sb.Append("<link rel=\"stylesheet\" href=\"").Append(Relative(outputFile, $"{AssetsDir}/site.css")).Append("\">\n");
         sb.Append("<link rel=\"stylesheet\" id=\"hljs-light\" href=\"").Append(Relative(outputFile, $"{AssetsDir}/hljs-github.min.css")).Append("\">\n");
         sb.Append("<link rel=\"stylesheet\" id=\"hljs-dark\" href=\"").Append(Relative(outputFile, $"{AssetsDir}/hljs-github-dark.min.css")).Append("\" disabled>\n");
+        sb.Append("<link rel=\"stylesheet\" href=\"https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css\" crossorigin=\"anonymous\">\n");
         sb.Append("</head>\n<body>\n");
 
         // Sidebar
@@ -356,6 +358,8 @@ public class WikiHtmlExportService(ILogger<WikiHtmlExportService> logger)
 
         sb.Append("<script src=\"").Append(Relative(outputFile, $"{AssetsDir}/highlight.min.js")).Append("\"></script>\n");
         sb.Append("<script src=\"").Append(Relative(outputFile, $"{AssetsDir}/mermaid.min.js")).Append("\"></script>\n");
+        sb.Append("<script src=\"https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js\" crossorigin=\"anonymous\"></script>\n");
+        sb.Append("<script src=\"https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js\" crossorigin=\"anonymous\"></script>\n");
         sb.Append("<script src=\"").Append(Relative(outputFile, $"{AssetsDir}/site.js")).Append("\"></script>\n");
         sb.Append("</body>\n</html>\n");
         return sb.ToString();
@@ -499,6 +503,9 @@ public class WikiHtmlExportService(ILogger<WikiHtmlExportService> logger)
         .content pre code{background:none;padding:0;font-size:.85em}
         .content pre.mermaid{background:transparent;border:none;text-align:center;overflow:visible}
         .content pre.mermaid svg{max-width:100%;height:auto}
+        .content .math{overflow-x:auto}
+        .content div.math{margin:1em 0;text-align:center}
+        .katex-display{overflow-x:auto;overflow-y:hidden;padding:.25em 0}
         .copy-btn{position:absolute;top:8px;right:8px;font-size:.75rem;padding:2px 8px;border:1px solid var(--border);border-radius:4px;background:var(--bg);color:var(--muted);cursor:pointer;opacity:0;transition:opacity .15s}
         .content pre:hover .copy-btn{opacity:1}
         .pager{display:flex;justify-content:space-between;gap:16px;max-width:900px;width:100%;margin:0 auto;padding:0 32px 32px}
@@ -563,6 +570,21 @@ public class WikiHtmlExportService(ILogger<WikiHtmlExportService> logger)
 
           if(window.mermaid){
             mermaid.initialize({startOnLoad:true,theme:root.dataset.theme==='dark'?'dark':'default',securityLevel:'loose',suppressErrorRendering:true});
+          }
+
+          var contentEl=document.querySelector('.content');
+          if(contentEl&&window.renderMathInElement){
+            try{
+              renderMathInElement(contentEl,{
+                delimiters:[
+                  {left:'$$',right:'$$',display:true},
+                  {left:'\\[',right:'\\]',display:true},
+                  {left:'$',right:'$',display:false},
+                  {left:'\\(',right:'\\)',display:false}
+                ],
+                throwOnError:false
+              });
+            }catch(e){}
           }
 
           // Scroll the active TOC entry into view

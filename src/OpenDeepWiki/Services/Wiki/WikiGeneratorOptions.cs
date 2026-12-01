@@ -68,6 +68,19 @@ public class WikiGeneratorOptions
     public int RetryDelayMs { get; set; } = 1000;
 
     /// <summary>
+    /// Maximum per-page retry attempts when a page fails due to transient errors
+    /// (rate limits, 5xx, timeouts, or malformed structured output).
+    /// Default: 2. Can be configured via WIKI_PAGE_RETRIES environment variable.
+    /// </summary>
+    public int PageRetries { get; set; } = GetNonNegativeIntFromEnv("WIKI_PAGE_RETRIES", 2);
+
+    /// <summary>
+    /// Base delay in milliseconds for exponential backoff between per-page retry attempts.
+    /// Default: 1500. Can be configured via WIKI_PAGE_RETRY_BASE_DELAY_MS environment variable.
+    /// </summary>
+    public int PageRetryBaseDelayMs { get; set; } = GetIntFromEnv("WIKI_PAGE_RETRY_BASE_DELAY_MS", 1500);
+
+    /// <summary>
     /// Maximum number of parallel document generation tasks.
     /// Default: 3. Can be configured via WIKI_PARALLEL_COUNT environment variable.
     /// </summary>
@@ -186,6 +199,14 @@ public class WikiGeneratorOptions
     {
         var envValue = Environment.GetEnvironmentVariable(name);
         return !string.IsNullOrEmpty(envValue) && int.TryParse(envValue, out var value) && value > 0
+            ? value
+            : defaultValue;
+    }
+
+    private static int GetNonNegativeIntFromEnv(string name, int defaultValue)
+    {
+        var envValue = Environment.GetEnvironmentVariable(name);
+        return !string.IsNullOrEmpty(envValue) && int.TryParse(envValue, out var value) && value >= 0
             ? value
             : defaultValue;
     }

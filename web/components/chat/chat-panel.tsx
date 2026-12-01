@@ -2,21 +2,44 @@
 
 import * as React from "react"
 import { useTranslations } from "next-intl"
-import { Send, Loader2, X, ImagePlus, Trash2, RefreshCw, GripVertical, Share2, Copy, Check } from "lucide-react"
+import {
+  Send,
+  Loader2,
+  X,
+  ImagePlus,
+  Trash2,
+  RefreshCw,
+  GripVertical,
+  Share2,
+  Copy,
+  Check,
+  Microscope,
+  ArrowRight,
+  Square,
+  Zap,
+} from "lucide-react"
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import { Textarea } from "@/components/ui/textarea"
 import { ScrollArea } from "@/components/ui/scroll-area"
-import { useChatHistory } from "@/hooks/use-chat-history"
+import { useChatHistory, ChatMessage, ContentBlock } from "@/hooks/use-chat-history"
 import { useLocale } from "next-intl"
 import {
   streamChat,
   getAvailableModels,
   getChatConfig,
   createChatShare,
-  toChatMessageDto,
   toChatShareMessage,
+  buildChatRequest,
+  canContinueResearch,
+  getNextResearchIteration,
+  isContinueResearchPrompt,
+  isResearchConclusionContent,
+  CONTINUE_RESEARCH_PROMPT,
+  MAX_RESEARCH_ITERATIONS,
+  ChatMode,
   DocContext,
+  DoneInfo,
   ModelConfig,
   ToolCall,
   ToolResult,
@@ -26,9 +49,9 @@ import {
   isRetryableError,
   ThinkingEvent,
   ToolCallEvent,
+  ResearchStageInfo,
   ChatShareResponse,
 } from "@/lib/chat-api"
-import { ContentBlock } from "@/hooks/use-chat-history"
 import { ModelSelector } from "./model-selector"
 import { ChatMessageItem } from "./chat-message"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
@@ -98,9 +121,17 @@ export function ChatPanel({
   const [shareCopied, setShareCopied] = React.useState(false)
   // Quoted selected text (including title)
   const [quotedText, setQuotedText] = React.useState<{ title?: string; text: string } | null>(null)
+  // Deep Research mode state
+  const [isDeepResearch, setIsDeepResearch] = React.useState(false)
+  const [autoContinueResearch, setAutoContinueResearch] = React.useState(false)
+  const [isAutoContinuing, setIsAutoContinuing] = React.useState(false)
+  const [activeResearchStage, setActiveResearchStage] = React.useState<ResearchStageInfo | null>(null)
   const [lastRequest, setLastRequest] = React.useState<{
     input: string
     images: string[]
+    quotedText: { title?: string; text: string } | null
+    mode: ChatMode
+    researchIteration: number
     userMessageId: string
     assistantMessageId: string
   } | null>(null)
@@ -114,6 +145,24 @@ export function ChatPanel({
   const inputRef = React.useRef<HTMLTextAreaElement>(null)
   const fileInputRef = React.useRef<HTMLInputElement>(null)
   const abortControllerRef = React.useRef<AbortController | null>(null)
+  const messagesRef = React.useRef<ChatMessage[]>(messages)
+  const autoContinueRef = React.useRef(autoContinueResearch)
+  const autoContinueTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  React.useEffect(() => {
+    messagesRef.current = messages
+  }, [messages])
+
+  React.useEffect(() => {
+    autoContinueRef.current = autoContinueResearch
+  }, [autoContinueResearch])
+
+  const clearAutoContinueTimer = React.useCallback(() => {
+    if (autoContinueTimerRef.current) {
+      clearTimeout(autoContinueTimerRef.current)
+      autoContinueTimerRef.current = null
+    }
+  }, [])
 
   const resetShareState = React.useCallback(() => {
     setShareDescription("")
@@ -124,7 +173,9 @@ export function ChatPanel({
   }, [])
 
   const getSuggestedShareTitle = React.useCallback(() => {
-    const lastUserMessage = [...messages].reverse().find(m => m.role === "user" && m.content?.trim())
+    const lastUserMessage = [...messages]
+      .reverse()
+      .find(m => m.role === "user" && m.content?.trim() && !isContinueResearchPrompt(m.content))
     if (lastUserMessage?.content) {
       const trimmed = lastUserMessage.content.trim()
       return trimmed.length > 40 ? `${trimmed.slice(0, 40)}…` : trimmed
@@ -297,14 +348,15 @@ export function ChatPanel({
     loadConfig()
   }, [isOpen])
 
-  // Abort the request on unmount
+  // Abort the request and clear timers on unmount
   React.useEffect(() => {
     return () => {
+      clearAutoContinueTimer()
       if (abortControllerRef.current) {
         abortControllerRef.current.abort()
       }
     }
-  }, [])
+  }, [clearAutoContinueTimer])
 
   // Scroll-to-bottom helper
   const scrollToBottom = React.useCallback((smooth = true) => {
@@ -430,10 +482,48 @@ export function ChatPanel({
     setImages(prev => prev.filter((_, i) => i !== index))
   }
 
-  // Send message
-  const handleSend = async () => {
-    const trimmedInput = input.trim()
-    if (!trimmedInput && images.length === 0 && !quotedText) return
+  // Stop any active stream and cancel pending auto-continue rounds
+  const handleStopResearch = React.useCallback(() => {
+    clearAutoContinueTimer()
+    autoContinueRef.current = false
+    setAutoContinueResearch(false)
+    setIsAutoContinuing(false)
+    if (abortControllerRef.current) {
+      abortControllerRef.current.abort()
+      abortControllerRef.current = null
+    }
+  }, [clearAutoContinueTimer])
+
+  const handleClearHistory = React.useCallback(() => {
+    handleStopResearch()
+    setActiveResearchStage(null)
+    setLastRequest(null)
+    setError(null)
+    clearHistory()
+  }, [handleStopResearch, clearHistory])
+
+  // Execute a single chat turn (standard or deep research iteration)
+  const executeChatTurn = async (params: {
+    userContent: string
+    turnImages?: string[]
+    turnQuotedText?: { title?: string; text: string } | null
+    mode: ChatMode
+    researchIteration: number
+    baseMessages?: ChatMessage[]
+    clearComposer?: boolean
+  }) => {
+    const {
+      userContent,
+      turnImages = [],
+      turnQuotedText = null,
+      mode,
+      researchIteration,
+      baseMessages,
+      clearComposer = false,
+    } = params
+
+    const trimmedInput = userContent.trim()
+    if (!trimmedInput && turnImages.length === 0 && !turnQuotedText) return
     if (!selectedModelId) {
       setError({
         message: t("assistant.selectModel"),
@@ -443,77 +533,116 @@ export function ChatPanel({
       return
     }
 
+    clearAutoContinueTimer()
+    setIsAutoContinuing(false)
     setError(null)
     setIsLoading(true)
 
     // Create a new AbortController
-    abortControllerRef.current = new AbortController()
+    const abortController = new AbortController()
+    abortControllerRef.current = abortController
 
     // Add user message (quoted text is stored separately, not merged into content)
     const userMessageId = addMessage({
       role: "user",
       content: trimmedInput,
-      images: images.length > 0 ? [...images] : undefined,
-      quotedText: quotedText || undefined,
+      images: turnImages.length > 0 ? [...turnImages] : undefined,
+      quotedText: turnQuotedText || undefined,
     })
 
-    // Clear input
-    const savedInput = input
-    const savedImages = [...images]
-    const savedQuotedText = quotedText
-    setInput("")
-    setImages([])
-    setQuotedText(null)
+    if (clearComposer) {
+      setInput("")
+      setImages([])
+      setQuotedText(null)
+    }
 
-    // Prepare request
-    const allMessages = [...messages, {
+    const userMessageEntry: ChatMessage = {
       id: userMessageId,
-      role: "user" as const,
+      role: "user",
       content: trimmedInput,
-      images: images.length > 0 ? [...images] : undefined,
-      quotedText: savedQuotedText || undefined,
+      images: turnImages.length > 0 ? [...turnImages] : undefined,
+      quotedText: turnQuotedText || undefined,
       timestamp: Date.now(),
-    }]
+    }
+
+    // Prepare request messages from latest history
+    const priorMessages = baseMessages ?? messagesRef.current
+    const allMessages: ChatMessage[] = [...priorMessages, userMessageEntry]
+
+    // Resolve optimistic initial stage metadata for deep research turns
+    let latestStage: ResearchStageInfo | undefined
+    if (mode === "deep_research") {
+      const anchoredUserMsg = [...allMessages]
+        .reverse()
+        .find(m => m.role === "user" && m.content.trim() && !isContinueResearchPrompt(m.content))
+      const resolvedTopic = anchoredUserMsg?.content.trim() || trimmedInput
+      latestStage = {
+        iteration: researchIteration,
+        maxIterations: MAX_RESEARCH_ITERATIONS,
+        topic: resolvedTopic,
+        isFinal: researchIteration >= MAX_RESEARCH_ITERATIONS,
+      }
+      setActiveResearchStage(latestStage)
+    } else {
+      setActiveResearchStage(null)
+    }
 
     // Add AI message placeholder
     const assistantMessageId = addMessage({
       role: "assistant",
       content: "",
+      researchStage: latestStage,
     })
 
     // Save request info for retry
     setLastRequest({
-      input: savedInput,
-      images: savedImages,
+      input: trimmedInput,
+      images: [...turnImages],
+      quotedText: turnQuotedText,
+      mode,
+      researchIteration,
       userMessageId,
       assistantMessageId,
     })
 
     let assistantContent = ""
-    let contentBlocks: ContentBlock[] = []
+    const contentBlocks: ContentBlock[] = []
     let currentToolCalls: ToolCall[] = []
-    // Tracks the content block currently being built
     let currentThinkingContent = ""
+    const emittedToolMessages: ChatMessage[] = []
+    let completedSuccessfully = false
+    let wasAborted = false
 
     try {
-      const stream = streamChat(
-        {
-          messages: allMessages.map(toChatMessageDto),
-          modelId: selectedModelId,
-          context: {
-            ...context,
-            userLanguage: locale,
-          },
-          appId,
+      const requestPayload = buildChatRequest({
+        messages: allMessages,
+        modelId: selectedModelId,
+        context: {
+          ...context,
+          userLanguage: locale,
         },
-        {
-          signal: abortControllerRef.current.signal,
-        }
-      )
+        appId,
+        mode,
+        researchIteration,
+      })
+
+      const stream = streamChat(requestPayload, {
+        signal: abortController.signal,
+      })
 
       for await (const event of stream) {
         switch (event.type) {
-          case "content":
+          case "research_stage": {
+            const stageEvent = event.data as ResearchStageInfo
+            latestStage = stageEvent
+            setActiveResearchStage(stageEvent)
+            updateMessage(assistantMessageId, {
+              researchStage: stageEvent,
+            })
+            break
+          }
+
+          case "content": {
             const textContent = event.data as string
             assistantContent += textContent
             // Add or update the text content block
@@ -523,14 +652,16 @@ export function ChatPanel({
             } else {
               contentBlocks.push({ type: "text", content: textContent })
             }
-            updateMessage(assistantMessageId, { 
-              content: assistantContent, 
+            updateMessage(assistantMessageId, {
+              content: assistantContent,
               contentBlocks: [...contentBlocks],
-              toolCalls: currentToolCalls.length > 0 ? currentToolCalls : undefined
+              toolCalls: currentToolCalls.length > 0 ? currentToolCalls : undefined,
+              researchStage: latestStage,
             })
             break
+          }
 
-          case "thinking":
+          case "thinking": {
             const thinkingEvent = event.data as ThinkingEvent
             if (thinkingEvent.type === "start") {
               // Start a new thinking block
@@ -543,20 +674,22 @@ export function ChatPanel({
               if (thinkingBlock) {
                 thinkingBlock.content = currentThinkingContent
               }
-              updateMessage(assistantMessageId, { 
-                content: assistantContent, 
+              updateMessage(assistantMessageId, {
+                content: assistantContent,
                 thinking: currentThinkingContent,
                 contentBlocks: [...contentBlocks],
-                toolCalls: currentToolCalls.length > 0 ? currentToolCalls : undefined
+                toolCalls: currentToolCalls.length > 0 ? currentToolCalls : undefined,
+                researchStage: latestStage,
               })
             }
             break
+          }
 
-          case "tool_call":
+          case "tool_call": {
             const toolCallEvent = event.data as ToolCallEvent
             // Check whether a tool call with the same ID already exists
             const existingIndex = currentToolCalls.findIndex(t => t.id === toolCallEvent.id)
-            
+
             if (existingIndex >= 0) {
               // Update the existing tool call (append arguments)
               if (toolCallEvent.arguments) {
@@ -574,36 +707,61 @@ export function ChatPanel({
               const newToolCall: ToolCall = {
                 id: toolCallEvent.id,
                 name: toolCallEvent.name,
-                arguments: toolCallEvent.arguments || {}
+                arguments: toolCallEvent.arguments || {},
               }
               currentToolCalls = [...currentToolCalls, newToolCall]
               contentBlocks.push({ type: "tool_call", toolCall: newToolCall })
             }
-            
+
             updateMessage(assistantMessageId, {
               content: assistantContent,
               contentBlocks: [...contentBlocks],
               toolCalls: [...currentToolCalls],
+              researchStage: latestStage,
             })
             break
+          }
 
-          case "tool_result":
+          case "tool_result": {
             const toolResult = event.data as ToolResult
             // Add tool result message
-            addMessage({
+            const toolMessageId = addMessage({
               role: "tool",
               content: toolResult.result,
               toolResult,
             })
+            emittedToolMessages.push({
+              id: toolMessageId,
+              role: "tool",
+              content: toolResult.result,
+              toolResult,
+              timestamp: Date.now(),
+            })
             break
+          }
 
-          case "done":
+          case "done": {
+            completedSuccessfully = true
+            const doneInfo = event.data as DoneInfo | undefined
+            if (doneInfo && (doneInfo.inputTokens > 0 || doneInfo.outputTokens > 0)) {
+              updateMessage(assistantMessageId, {
+                tokenUsage: {
+                  inputTokens: doneInfo.inputTokens,
+                  outputTokens: doneInfo.outputTokens,
+                },
+              })
+            }
             // Conversation complete, clear retry info
             setLastRequest(null)
             break
+          }
 
-          case "error":
+          case "error": {
             const errorInfo = event.data as ErrorInfo
+            if (errorInfo.code === "ABORTED") {
+              wasAborted = true
+              break
+            }
             setError({
               message: errorInfo.message || getErrorMessage(errorInfo.code),
               code: errorInfo.code,
@@ -611,31 +769,127 @@ export function ChatPanel({
               retryAfterMs: errorInfo.retryAfterMs,
             })
             break
+          }
         }
       }
     } catch (err) {
-      console.error(t("error.chatFailed"), err)
-      setError({
-        message: err instanceof Error ? err.message : t("error.chatFailed"),
-        retryable: true,
-      })
+      if (!abortController.signal.aborted) {
+        console.error(t("error.chatFailed"), err)
+        setError({
+          message: err instanceof Error ? err.message : t("error.chatFailed"),
+          retryable: true,
+        })
+      } else {
+        wasAborted = true
+      }
     } finally {
       setIsLoading(false)
-      abortControllerRef.current = null
+      if (abortControllerRef.current === abortController) {
+        abortControllerRef.current = null
+      }
     }
+
+    if (completedSuccessfully && !wasAborted && mode === "deep_research" && latestStage) {
+      const concludedEarly =
+        !latestStage.isFinal &&
+        !canContinueResearch(latestStage, assistantContent) &&
+        isResearchConclusionContent(assistantContent)
+
+      const finalizedStage: ResearchStageInfo = concludedEarly
+        ? { ...latestStage, isFinal: true }
+        : latestStage
+
+      if (concludedEarly) {
+        updateMessage(assistantMessageId, { researchStage: finalizedStage })
+      }
+      setActiveResearchStage(finalizedStage)
+
+      const completedAssistantMessage: ChatMessage = {
+        id: assistantMessageId,
+        role: "assistant",
+        content: assistantContent,
+        thinking: currentThinkingContent || undefined,
+        contentBlocks: contentBlocks.length > 0 ? [...contentBlocks] : undefined,
+        toolCalls: currentToolCalls.length > 0 ? [...currentToolCalls] : undefined,
+        researchStage: finalizedStage,
+        timestamp: Date.now(),
+      }
+      const nextHistory: ChatMessage[] = [
+        ...allMessages,
+        completedAssistantMessage,
+        ...emittedToolMessages,
+      ]
+      messagesRef.current = nextHistory
+
+      if (autoContinueRef.current && canContinueResearch(finalizedStage, assistantContent)) {
+        const nextIteration = getNextResearchIteration(finalizedStage)
+        setIsAutoContinuing(true)
+        autoContinueTimerRef.current = setTimeout(() => {
+          autoContinueTimerRef.current = null
+          if (!autoContinueRef.current) {
+            setIsAutoContinuing(false)
+            return
+          }
+          void executeChatTurn({
+            userContent: CONTINUE_RESEARCH_PROMPT,
+            mode: "deep_research",
+            researchIteration: nextIteration,
+            baseMessages: nextHistory,
+          })
+        }, 1200)
+      }
+    }
+  }
+
+  // Send message from input composer
+  const handleSend = async () => {
+    await executeChatTurn({
+      userContent: input,
+      turnImages: images,
+      turnQuotedText: quotedText,
+      mode: isDeepResearch ? "deep_research" : "standard",
+      researchIteration: 1,
+      clearComposer: true,
+    })
+  }
+
+  // Manually continue to the next deep research iteration
+  const handleContinueResearch = async (stage: ResearchStageInfo) => {
+    if (isLoading) return
+    await executeChatTurn({
+      userContent: CONTINUE_RESEARCH_PROMPT,
+      mode: "deep_research",
+      researchIteration: getNextResearchIteration(stage),
+      baseMessages: messagesRef.current,
+    })
+  }
+
+  // Enable auto-continue and immediately launch the next round
+  const handleAutoContinueFromStage = async (stage: ResearchStageInfo) => {
+    if (isLoading) return
+    autoContinueRef.current = true
+    setAutoContinueResearch(true)
+    await executeChatTurn({
+      userContent: CONTINUE_RESEARCH_PROMPT,
+      mode: "deep_research",
+      researchIteration: getNextResearchIteration(stage),
+      baseMessages: messagesRef.current,
+    })
   }
 
   // Retry send
   const handleRetry = async () => {
-    if (!lastRequest) return
-    
-    // Restore input state
-    setInput(lastRequest.input)
-    setImages(lastRequest.images)
+    if (!lastRequest || isLoading) return
+    const retryTarget = lastRequest
     setError(null)
-    
-    // Resend
-    handleSend()
+    await executeChatTurn({
+      userContent: retryTarget.input,
+      turnImages: retryTarget.images,
+      turnQuotedText: retryTarget.quotedText,
+      mode: retryTarget.mode,
+      researchIteration: retryTarget.researchIteration,
+      baseMessages: messagesRef.current,
+    })
   }
 
   // Handle keyboard events
@@ -649,7 +903,15 @@ export function ChatPanel({
   if (!isOpen) return null
 
   const enabledModels = models.filter(m => m.isEnabled)
-  const canSend = (input.trim() || images.length > 0) && selectedModelId && !isLoading
+  const canSend = (input.trim() || images.length > 0 || Boolean(quotedText)) && selectedModelId && !isLoading
+  const lastNonToolMessage = [...messages].reverse().find(m => m.role !== "tool")
+  const continuableStage =
+    !isLoading &&
+    lastNonToolMessage?.role === "assistant" &&
+    lastNonToolMessage.researchStage &&
+    canContinueResearch(lastNonToolMessage.researchStage, lastNonToolMessage.content)
+      ? lastNonToolMessage.researchStage
+      : null
 
   return (
     <>
@@ -694,7 +956,7 @@ export function ChatPanel({
             <Button
               variant="ghost"
               size="icon"
-              onClick={clearHistory}
+              onClick={handleClearHistory}
               title={t("panel.clearHistory")}
               disabled={messages.length === 0}
             >
@@ -738,15 +1000,96 @@ export function ChatPanel({
               </div>
             )}
 
+            {/* Deep Research continuation controls */}
+            {continuableStage && !isAutoContinuing && (
+              <div className="mx-3 mb-2 flex flex-wrap items-center gap-2 rounded-xl border border-primary/25 bg-primary/5 px-3 py-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="default"
+                  className="h-7 gap-1.5 text-xs"
+                  onClick={() => handleContinueResearch(continuableStage)}
+                  disabled={!selectedModelId || isLoading}
+                >
+                  <Microscope className="h-3.5 w-3.5" />
+                  <span>
+                    {t("deepResearch.continueButton", {
+                      nextIteration: getNextResearchIteration(continuableStage),
+                      maxIterations: continuableStage.maxIterations,
+                    })}
+                  </span>
+                  <ArrowRight className="h-3.5 w-3.5" />
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  className="h-7 gap-1 text-xs"
+                  onClick={() => handleAutoContinueFromStage(continuableStage)}
+                  disabled={!selectedModelId || isLoading}
+                  title={t("deepResearch.autoContinueTooltip")}
+                >
+                  <Zap className="h-3 w-3" />
+                  <span>{t("deepResearch.autoContinue")}</span>
+                </Button>
+              </div>
+            )}
+
+            {/* Auto-continue countdown indicator with Stop button */}
+            {isAutoContinuing && activeResearchStage && !isLoading && (
+              <div className="mx-3 mb-2 flex items-center justify-between gap-2 rounded-xl border border-primary/25 bg-primary/5 px-3 py-2 text-xs text-primary">
+                <div className="flex items-center gap-2">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  <span>
+                    {t("deepResearch.autoContinuing", {
+                      nextIteration: getNextResearchIteration(activeResearchStage),
+                      maxIterations: activeResearchStage.maxIterations,
+                    })}
+                  </span>
+                </div>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="destructive"
+                  className="h-6 gap-1 px-2 text-xs"
+                  onClick={handleStopResearch}
+                >
+                  <Square className="h-2.5 w-2.5 fill-current" />
+                  <span>{t("deepResearch.stopButton")}</span>
+                </Button>
+              </div>
+            )}
+
             {/* Loading indicator */}
             {isLoading && (
-              <div className="flex items-center gap-2 p-4 text-muted-foreground animate-in fade-in-0 duration-200">
-                <div className="flex gap-1">
-                  <span className="w-2 h-2 bg-primary/60 rounded-full animate-bounce" style={{ animationDelay: '0ms' }} />
-                  <span className="w-2 h-2 bg-primary/60 rounded-full animate-bounce" style={{ animationDelay: '150ms' }} />
-                  <span className="w-2 h-2 bg-primary/60 rounded-full animate-bounce" style={{ animationDelay: '300ms' }} />
+              <div className="flex items-center justify-between gap-2 p-4 text-muted-foreground animate-in fade-in-0 duration-200">
+                <div className="flex items-center gap-2">
+                  <div className="flex gap-1">
+                    <span className="w-2 h-2 bg-primary/60 rounded-full animate-bounce" style={{ animationDelay: '0ms' }} />
+                    <span className="w-2 h-2 bg-primary/60 rounded-full animate-bounce" style={{ animationDelay: '150ms' }} />
+                    <span className="w-2 h-2 bg-primary/60 rounded-full animate-bounce" style={{ animationDelay: '300ms' }} />
+                  </div>
+                  <span className="text-sm">
+                    {activeResearchStage
+                      ? t("deepResearch.researching", {
+                          iteration: activeResearchStage.iteration,
+                          maxIterations: activeResearchStage.maxIterations,
+                        })
+                      : t("assistant.thinking")}
+                  </span>
                 </div>
-                <span className="text-sm">{t("assistant.thinking")}</span>
+                {activeResearchStage && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    className="h-7 gap-1 text-xs"
+                    onClick={handleStopResearch}
+                  >
+                    <Square className="h-2.5 w-2.5 fill-current" />
+                    <span>{t("deepResearch.stopButton")}</span>
+                  </Button>
+                )}
               </div>
             )}
             
@@ -840,7 +1183,7 @@ export function ChatPanel({
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
                 onKeyDown={handleKeyDown}
-                placeholder={t("panel.inputPlaceholder")}
+                placeholder={isDeepResearch ? t("deepResearch.placeholder") : t("panel.inputPlaceholder")}
                 className="min-h-[100px] resize-none border-0 !bg-transparent p-0 text-sm leading-5 focus-visible:ring-0 focus-visible:ring-offset-0 placeholder:text-muted-foreground/60 shadow-none"
                 disabled={!isEnabled || enabledModels.length === 0 || isLoading}
                 rows={5}
@@ -848,9 +1191,9 @@ export function ChatPanel({
             </div>
 
             {/* Bottom toolbar */}
-            <div className="flex items-center justify-between border-t border-border/50 px-2 py-1">
-              {/* Left buttons */}
-              <div className="flex items-center gap-1">
+            <div className="flex items-center justify-between gap-1 border-t border-border/50 px-2 py-1">
+              {/* Left buttons: image upload + Deep Research mode toggle */}
+              <div className="flex items-center gap-1 min-w-0">
                 <input
                   ref={fileInputRef}
                   type="file"
@@ -863,7 +1206,7 @@ export function ChatPanel({
                   <Button
                     variant="ghost"
                     size="icon"
-                    className="h-6 w-6 rounded-md"
+                    className="h-6 w-6 rounded-md shrink-0"
                     onClick={() => fileInputRef.current?.click()}
                     disabled={!isEnabled || enabledModels.length === 0}
                     title={t("panel.uploadImage")}
@@ -871,31 +1214,95 @@ export function ChatPanel({
                     <ImagePlus className="h-3.5 w-3.5" />
                   </Button>
                 )}
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={isDeepResearch}
+                  onClick={() => {
+                    const next = !isDeepResearch
+                    setIsDeepResearch(next)
+                    if (!next) {
+                      autoContinueRef.current = false
+                      setAutoContinueResearch(false)
+                      clearAutoContinueTimer()
+                      setIsAutoContinuing(false)
+                    }
+                  }}
+                  disabled={!isEnabled || enabledModels.length === 0 || isLoading}
+                  title={t("deepResearch.toggleTooltip")}
+                  className={cn(
+                    "inline-flex h-6 items-center gap-1 rounded-full border px-2 text-[11px] font-medium transition-colors shrink-0",
+                    isDeepResearch
+                      ? "border-primary/40 bg-primary/15 text-primary"
+                      : "border-transparent bg-muted/60 text-muted-foreground hover:bg-muted hover:text-foreground",
+                    (!isEnabled || enabledModels.length === 0 || isLoading) && "opacity-50 cursor-not-allowed"
+                  )}
+                >
+                  <Microscope className="h-3 w-3" />
+                  <span>{t("deepResearch.toggle")}</span>
+                </button>
+                {isDeepResearch && (
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={autoContinueResearch}
+                    onClick={() => {
+                      const next = !autoContinueResearch
+                      autoContinueRef.current = next
+                      setAutoContinueResearch(next)
+                      if (!next) {
+                        clearAutoContinueTimer()
+                        setIsAutoContinuing(false)
+                      }
+                    }}
+                    disabled={!isEnabled || enabledModels.length === 0}
+                    title={t("deepResearch.autoContinueTooltip")}
+                    className={cn(
+                      "inline-flex h-6 items-center gap-0.5 rounded-full border px-1.5 text-[11px] font-medium transition-colors shrink-0",
+                      autoContinueResearch
+                        ? "border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                        : "border-transparent bg-muted/40 text-muted-foreground hover:bg-muted hover:text-foreground"
+                    )}
+                  >
+                    <Zap className="h-2.5 w-2.5" />
+                    <span>{t("deepResearch.autoContinue")}</span>
+                  </button>
+                )}
               </div>
 
-              {/* Right: model selector + send button */}
-              <div className="flex items-center gap-1.5">
+              {/* Right: model selector + send/stop button */}
+              <div className="flex items-center gap-1.5 shrink-0">
                 <ModelSelector
                   models={models}
                   selectedModelId={selectedModelId}
                   onModelChange={setSelectedModelId}
                   disabled={isLoading}
                 />
-                <Button
-                  onClick={handleSend}
-                  disabled={!canSend}
-                  size="icon"
-                  className={cn(
-                    "h-6 w-6 rounded-md transition-all",
-                    canSend ? "bg-primary hover:bg-primary/90" : "bg-muted text-muted-foreground"
-                  )}
-                >
-                  {isLoading ? (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                  ) : (
+                {isLoading || isAutoContinuing ? (
+                  <Button
+                    type="button"
+                    onClick={handleStopResearch}
+                    size="icon"
+                    variant="destructive"
+                    className="h-6 w-6 rounded-md transition-all"
+                    title={t("deepResearch.stopButton")}
+                  >
+                    <Square className="h-3 w-3 fill-current" />
+                  </Button>
+                ) : (
+                  <Button
+                    onClick={handleSend}
+                    disabled={!canSend}
+                    size="icon"
+                    className={cn(
+                      "h-6 w-6 rounded-md transition-all",
+                      canSend ? "bg-primary hover:bg-primary/90" : "bg-muted text-muted-foreground"
+                    )}
+                    title={t("panel.send")}
+                  >
                     <Send className="h-3.5 w-3.5" />
-                  )}
-                </Button>
+                  </Button>
+                )}
               </div>
             </div>
           </div>

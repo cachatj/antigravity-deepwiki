@@ -1,0 +1,5 @@
+# Default values CI smoke test configuration.
+secret:
+  values:
+    JWT_SECRET_KEY: ci-test-jwt-secret-key-not-for-production
+    CHAT_API_KEY: ci-test-key

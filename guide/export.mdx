@@ -3,7 +3,7 @@ title: "Export a wiki"
 description: "Download a generated wiki from Antigravity DeepWiki as a self-contained HTML site you can browse offline or host anywhere."
 ---
 
-You can download any generated wiki as a ZIP archive of static HTML pages. The export works offline: it bundles its own scripts and styles, so you can open it from disk or host it on any static file server.
+You can download any generated wiki as a ZIP archive of static HTML pages. The archive bundles its own scripts and styles, so you can open it from disk or host it on any static file server. Only math rendering needs a network connection (see below).
 
 ## Export from the web app
 
@@ -26,9 +26,14 @@ Every page includes:
 - A sidebar with the wiki's table of contents and a filter box.
 - Breadcrumbs, previous and next links, and a light and dark theme toggle.
 - Mermaid diagrams, rendered in the browser from `mermaid` code blocks.
+- Math, rendered with KaTeX. Display math uses `$$...$$` or `\[...\]`, and inline math uses `$...$` or `\(...\)`.
 - Syntax-highlighted code blocks with a copy button.
 
 Unzip the archive and open `index.html` to browse it.
+
+<Note>
+KaTeX isn't bundled in the archive. Each page loads KaTeX 0.16.11 from the jsDelivr CDN, so math only renders when the browser can reach `cdn.jsdelivr.net`. Everything else works offline.
+</Note>
 
 ## Export with the API
 

@@ -1,9 +1,12 @@
 "use client";
 
-import React, { useMemo, useState, useEffect, useId, useCallback } from "react";
+import React, { useMemo, useState, useEffect, useId, useCallback, useSyncExternalStore } from "react";
 import { useTranslations } from "next-intl";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
+import remarkMath from "remark-math";
+import rehypeKatex from "rehype-katex";
+import "katex/dist/katex.min.css";
 import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
 import { oneDark, oneLight } from "react-syntax-highlighter/dist/esm/styles/prism";
 import { useTheme } from "next-themes";
@@ -105,34 +108,36 @@ function MermaidFullscreenModal({
     setIsDragging(false);
   }, []);
 
-  // Close on ESC key and reset state
+  const handleClose = useCallback(() => {
+    resetView();
+    onClose();
+  }, [onClose, resetView]);
+
+  // Close on ESC key
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        onClose();
+        handleClose();
       }
     };
 
     if (isOpen) {
       document.addEventListener("keydown", handleKeyDown);
       document.body.style.overflow = "hidden";
-    } else {
-      // Reset state on close
-      resetView();
     }
 
     return () => {
       document.removeEventListener("keydown", handleKeyDown);
       document.body.style.overflow = "";
     };
-  }, [isOpen, onClose, resetView]);
+  }, [isOpen, handleClose]);
 
   if (!isOpen) return null;
 
   return (
     <div 
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm"
-      onClick={onClose}
+      onClick={handleClose}
     >
       {/* Toolbar */}
       <div 
@@ -168,7 +173,7 @@ function MermaidFullscreenModal({
 
       {/* Close button */}
       <button
-        onClick={onClose}
+        onClick={handleClose}
         className="absolute right-4 top-4 z-50 rounded-full bg-background/90 p-2 text-foreground shadow-lg transition-colors hover:bg-muted"
         title={t?.("mermaid.close") || "Close (ESC)"}
       >
@@ -400,15 +405,29 @@ function createHeadingIdMap(texts: string[]): Map<string, string[]> {
   return idMap;
 }
 
+const emptySubscribe = () => () => {};
+
+export function MermaidBlock({ code }: { code: string }) {
+  const t = useTranslations("common");
+  const { resolvedTheme } = useTheme();
+  const mounted = useSyncExternalStore(
+    emptySubscribe,
+    () => true,
+    () => false,
+  );
+
+  const isDark = mounted ? resolvedTheme === "dark" : true;
+  return <MermaidDiagram code={code} isDark={isDark} t={t} />;
+}
+
 export function MarkdownRenderer({ content }: MarkdownRendererProps) {
   const t = useTranslations("common");
   const { resolvedTheme } = useTheme();
-  const [mounted, setMounted] = useState(false);
-  
-  // Wait for client mount before determining theme
-  useEffect(() => {
-    setMounted(true);
-  }, []);
+  const mounted = useSyncExternalStore(
+    emptySubscribe,
+    () => true,
+    () => false,
+  );
   
   // Default to dark theme, use actual theme after mount
   const isDark = mounted ? resolvedTheme === "dark" : true;
@@ -419,8 +438,8 @@ export function MarkdownRenderer({ content }: MarkdownRendererProps) {
     return createHeadingIdMap(texts);
   }, [content]);
 
-  // Track usage count of each heading text
-  const usedCounts = useMemo(() => new Map<string, number>(), [content]);
+  // Track usage count of each heading text during this render pass
+  const usedCounts = new Map<string, number>();
 
   const getHeadingId = (text: string) => {
     const normalizedText = text
@@ -443,7 +462,8 @@ export function MarkdownRenderer({ content }: MarkdownRendererProps) {
   return (
     <article className="prose prose-neutral dark:prose-invert max-w-none prose-pre:p-0 prose-pre:bg-transparent prose-code:before:content-none prose-code:after:content-none">
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
+        remarkPlugins={[remarkGfm, remarkMath]}
+        rehypePlugins={[rehypeKatex]}
         components={{
           h1: ({ children, ...props }) => {
             const id = getHeadingId(getText(children));

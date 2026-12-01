@@ -130,6 +130,27 @@ public class ChatRequest
     public string ModelId { get; set; } = string.Empty;
     public DocContextDto Context { get; set; } = new();
     public string? AppId { get; set; }
+
+    /// <summary>
+    /// Chat mode: "standard" (default) or "deep_research".
+    /// </summary>
+    public string? Mode { get; set; } = DeepResearchHelper.StandardMode;
+
+    /// <summary>
+    /// 1-based iteration number when Mode is "deep_research" (default: 1).
+    /// </summary>
+    public int ResearchIteration { get; set; } = 1;
+}
+
+/// <summary>
+/// DTO for deep research stage metadata emitted before streaming tokens.
+/// </summary>
+public class ResearchStageEventDto
+{
+    public int Iteration { get; set; }
+    public int MaxIterations { get; set; }
+    public string Topic { get; set; } = string.Empty;
+    public bool IsFinal { get; set; }
 }
 
 /// <summary>
@@ -141,6 +162,7 @@ public static class SSEEventType
     public const string Thinking = "thinking";
     public const string ToolCall = "tool_call";
     public const string ToolResult = "tool_result";
+    public const string ResearchStage = "research_stage";
     public const string Done = "done";
     public const string Error = "error";
 }
@@ -411,8 +433,27 @@ public class ChatAssistantService : IChatAssistantService
         }
 
 
+        // Resolve deep research state if enabled
+        var isDeepResearch = DeepResearchHelper.IsDeepResearchMode(request.Mode);
+        var researchIteration = DeepResearchHelper.NormalizeIteration(
+            request.ResearchIteration,
+            DeepResearchHelper.MaxResearchIterations);
+        var researchMaxIterations = DeepResearchHelper.MaxResearchIterations;
+        var researchTopic = isDeepResearch
+            ? DeepResearchHelper.GetLatestResearchTopic(request.Messages) ?? string.Empty
+            : string.Empty;
+        var isFinalResearchIteration = researchIteration >= researchMaxIterations;
+
         // Build system prompt
         var systemPrompt = BuildSystemPrompt(request.Context, gitTool != null);
+        if (isDeepResearch)
+        {
+            var deepResearchAddendum = DeepResearchHelper.BuildDeepResearchSystemAddendum(
+                researchTopic,
+                researchIteration,
+                researchMaxIterations);
+            systemPrompt = $"{systemPrompt}\n\n{deepResearchAddendum}";
+        }
 
         // Create agent
         var runOptions = new AgentRunOptions
@@ -444,7 +485,27 @@ public class ChatAssistantService : IChatAssistantService
         {
            new(ChatRole.System, systemPrompt)
         };
-        chatMessages.AddRange(BuildChatMessages(request.Messages));
+        chatMessages.AddRange(BuildChatMessages(
+            request.Messages,
+            isDeepResearch ? researchTopic : null,
+            isDeepResearch ? researchIteration : null,
+            isDeepResearch ? researchMaxIterations : null));
+
+        // Emit deep research stage metadata before streaming tokens
+        if (isDeepResearch)
+        {
+            yield return new SSEEvent
+            {
+                Type = SSEEventType.ResearchStage,
+                Data = new ResearchStageEventDto
+                {
+                    Iteration = researchIteration,
+                    MaxIterations = researchMaxIterations,
+                    Topic = researchTopic,
+                    IsFinal = isFinalResearchIteration
+                }
+            };
+        }
 
         // Stream response
         var inputTokens = 0;
@@ -855,13 +916,20 @@ public class ChatAssistantService : IChatAssistantService
 
     /// <summary>
     /// Builds chat messages from DTOs.
+    /// When running a Deep Research continuation round, anchors the trailing continuation
+    /// prompt to the resolved topic without mutating the request DTOs.
     /// </summary>
-    private static List<ChatMessage> BuildChatMessages(List<ChatMessageDto> messages)
+    private static List<ChatMessage> BuildChatMessages(
+        List<ChatMessageDto> messages,
+        string? anchoredResearchTopic = null,
+        int? researchIteration = null,
+        int? maxResearchIterations = null)
     {
         var chatMessages = new List<ChatMessage>();
 
-        foreach (var msg in messages)
+        for (var i = 0; i < messages.Count; i++)
         {
+            var msg = messages[i];
             var role = msg.Role.ToLowerInvariant() switch
             {
                 "user" => ChatRole.User,
@@ -883,10 +951,23 @@ public class ChatAssistantService : IChatAssistantService
                 contents.Add(new TextContent(quotedContent));
             }
 
-            // Add text content
+            // Add text content (anchor trailing Deep Research continuation prompts to the resolved topic)
             if (!string.IsNullOrEmpty(msg.Content))
             {
-                contents.Add(new TextContent(msg.Content));
+                var text = msg.Content;
+                var isLastMessage = i == messages.Count - 1;
+                if (isLastMessage
+                    && role == ChatRole.User
+                    && !string.IsNullOrWhiteSpace(anchoredResearchTopic)
+                    && DeepResearchHelper.IsContinueResearchPrompt(text))
+                {
+                    var roundLabel = researchIteration.HasValue && maxResearchIterations.HasValue
+                        ? $" (Round {researchIteration.Value} of {maxResearchIterations.Value})"
+                        : string.Empty;
+                    text = $"{DeepResearchHelper.ContinueResearchPrompt} on: \"{anchoredResearchTopic}\"{roundLabel}.";
+                }
+
+                contents.Add(new TextContent(text));
             }
 
             // Add images if present

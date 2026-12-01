@@ -66,11 +66,29 @@ Set `authAccount` and `authPassword` for private repositories. A private reposit
 | `GET` | `/api/v1/repos/{owner}/{repo}/tree` | The wiki's table of contents. Accepts `branch` and `lang`. |
 | `GET` | `/api/v1/repos/{owner}/{repo}/docs/{slug}` | One wiki page. Accepts `branch` and `lang`. |
 | `GET` | `/api/v1/repos/{owner}/{repo}/mindmap` | The repository's mind map. |
+| `GET` | `/api/v1/repos/{owner}/{repo}/file` | Read one source file. Requires `path`, accepts `branch`. Returns the path, content and detected encoding. Binary files and paths outside the repository are rejected with `400 Bad Request`. |
+| `POST` | `/api/v1/repos/{owner}/{repo}/codemap` | Generate a codemap for a question. See [Codemaps](#codemaps). |
 | `GET` | `/api/v1/repos/{owner}/{repo}/processing-logs` | Generation progress logs. |
 | `GET` | `/api/v1/repos/{owner}/{repo}/check` | Check whether a repository exists on its Git platform. |
 | `GET` | `/api/v1/repos/{owner}/{repo}/export` | Download the wiki as an HTML site. See [Export a wiki](/guide/export). |
 | `GET` | `/api/v1/wiki/{org}/{repo}/catalog` | The catalog for the default branch and language. |
 | `GET` | `/api/v1/wiki/{org}/{repo}/doc/{path}` | One page from the default branch and language. |
+
+## Codemaps
+
+`POST /api/v1/repos/{owner}/{repo}/codemap` answers a question about a repository with a codemap: numbered sections of steps, each citing real files and line ranges. The web app shows codemaps at `/<owner>/<repo>/codemap`.
+
+```json
+{
+  "question": "How does a submitted repository get processed?",
+  "branch": "main",
+  "language": "en"
+}
+```
+
+`question` is required. `branch` and `language` are optional. The response streams `application/x-ndjson`: one JSON event per line. `phase` events report progress, a `codemap` event carries the result and a `done` event ends the stream. Errors arrive as an `error` event in the stream.
+
+The API generates codemaps with the default active model configuration from the admin panel. Without one, it uses the `WIKI_CONTENT_*` settings.
 
 ## Incremental updates
 
@@ -84,11 +102,22 @@ Set `authAccount` and `authPassword` for private repositories. A private reposit
 
 | Path prefix | Description |
 | --- | --- |
-| `/api/v1/chat` | The chat assistant: configuration, available models, streaming responses (`POST /api/v1/chat/stream`) and shared conversations. |
+| `/api/v1/chat` | The chat assistant: configuration, available models, streaming responses (`POST /api/v1/chat/stream`) and shared conversations. See [Deep Research](#deep-research). |
 | `/api/v1/embed` | Configuration and streaming chat for the embeddable assistant. |
 | `/api/v1/apps` | Chat apps with their own keys, statistics and logs. |
 | `/api/chat/webhook` | Incoming webhooks for Slack, Feishu, QQ, WeChat and other chat platforms. |
 | `/api/chat/admin` | Chat platform provider configuration and message queue management. |
+
+### Deep Research
+
+`POST /api/v1/chat/stream` accepts two optional fields that turn on the chat assistant's structured, multi-step Deep Research mode:
+
+| Field | Description |
+| --- | --- |
+| `mode` | `standard` (default) or `deep_research`. Any other value is treated as `standard`. |
+| `researchIteration` | The 1-based research iteration. Values are clamped to 1 through 5. |
+
+In Deep Research mode, the stream includes `research_stage` metadata for the current iteration. To advance to the next iteration, send the message `Continue the research` with the next `researchIteration`. A research topic runs for at most 5 iterations. The web app's chat panel handles this for you.
 
 ## Users and organizations
 
@@ -112,7 +141,7 @@ Admin endpoints live under `/api/admin`:
 | `/api/admin/repositories` | Manage repositories, regenerate wikis, edit page content and sync statistics. |
 | `/api/admin/users`, `/api/admin/roles`, `/api/admin/departments` | Manage users, roles and departments. |
 | `/api/admin/settings` | Read and update system settings, including the `WIKI_*` settings. |
-| `/api/admin/tools` | Manage MCP configurations, skills and model configurations (`/mcps`, `/skills`, `/models`). |
+| `/api/admin/tools` | Manage MCP configurations, skills and model configurations (`/mcps`, `/skills`, `/models`). `POST /api/admin/tools/models/test-connection` lists the models an endpoint serves, and `GET /api/admin/tools/lmstudio/models?endpoint=...` does the same for LM Studio. |
 | `/api/admin/chat-assistant` | Chat assistant configuration. |
 | `/api/admin/mcp-providers` | MCP providers and MCP usage logs. |
 

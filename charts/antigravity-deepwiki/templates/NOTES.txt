@@ -1,0 +1,33 @@
+{{ include "antigravity-deepwiki.fullname" . }} deployed to namespace {{ .Release.Namespace }}.
+
+  API image: {{ include "antigravity-deepwiki.apiImage" . }} (Service {{ include "antigravity-deepwiki.apiFullname" . }}:{{ .Values.api.service.port }})
+  Web image: {{ include "antigravity-deepwiki.webImage" . }} (Service {{ include "antigravity-deepwiki.webFullname" . }}:{{ .Values.web.service.port }})
+  API proxy: {{ include "antigravity-deepwiki.apiProxyUrl" . }}
+{{- if .Values.lmStudio.enabled }}
+  LM Studio: {{ .Values.lmStudio.endpoint }}
+{{- end }}
+
+{{- if not (or .Values.secret.existingSecret .Values.secret.values) }}
+
+No API secrets configured yet. Create a Secret and attach it to this release:
+  kubectl -n {{ .Release.Namespace }} create secret generic deepwiki-secrets \
+    --from-literal=JWT_SECRET_KEY="$(openssl rand -base64 48)" \
+    --from-literal=CHAT_API_KEY=... \
+    --from-literal=WIKI_CATALOG_API_KEY=... \
+    --from-literal=WIKI_CONTENT_API_KEY=...
+  helm upgrade {{ .Release.Name }} charts/antigravity-deepwiki --reuse-values \
+    --set secret.existingSecret=deepwiki-secrets
+{{- end }}
+
+{{- if .Values.httpRoute.enabled }}
+
+Web UI exposed via Gateway API HTTPRoute on: {{ join ", " .Values.httpRoute.hostnames }}
+{{- else if .Values.ingress.enabled }}
+
+Web UI exposed via Ingress on: {{ range .Values.ingress.hosts }}{{ .host }} {{ end }}
+{{- else }}
+
+To access the Web UI locally, port-forward the frontend Service:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "antigravity-deepwiki.webFullname" . }} 3000:{{ .Values.web.service.port }}
+Then open http://localhost:3000
+{{- end }}

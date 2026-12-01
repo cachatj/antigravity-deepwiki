@@ -7,10 +7,9 @@ docs/
 # Application code
 web/
 src/
-api/
 framework/
 tests/
-test/
+charts/
 public/
 node_modules/
 

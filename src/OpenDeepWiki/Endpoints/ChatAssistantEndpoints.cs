@@ -36,10 +36,10 @@ public static class ChatAssistantEndpoints
             .WithName("GetChatAssistantModels")
             .WithSummary("Get available model list");
 
-        // SSE streaming chat
+        // SSE streaming chat (supports standard and multi-iteration deep_research modes)
         group.MapPost("/stream", StreamChatAsync)
             .WithName("StreamChat")
-            .WithSummary("SSE streaming chat");
+            .WithSummary("SSE streaming chat (standard and deep research modes)");
 
         // Create share
         group.MapPost("/share", CreateChatShareAsync)
@@ -145,7 +145,10 @@ public static class ChatAssistantEndpoints
 
 
     /// <summary>
-    /// SSE streaming chat
+    /// SSE streaming chat.
+    /// Accepts optional <c>mode</c> ("standard" | "deep_research") and <c>researchIteration</c>
+    /// fields on <see cref="ChatRequest"/> and streams SSE JSON frames including
+    /// <c>research_stage</c> metadata when Deep Research mode is active.
     /// </summary>
     private static async Task StreamChatAsync(
         HttpContext httpContext,
@@ -153,6 +156,12 @@ public static class ChatAssistantEndpoints
         [FromServices] IChatAssistantService chatAssistantService,
         CancellationToken cancellationToken)
     {
+        // Normalize optional deep research parameters for backward compatibility
+        request.Mode = DeepResearchHelper.IsDeepResearchMode(request.Mode)
+            ? DeepResearchHelper.DeepResearchMode
+            : DeepResearchHelper.StandardMode;
+        request.ResearchIteration = DeepResearchHelper.NormalizeIteration(request.ResearchIteration);
+
         // Set SSE response headers
         httpContext.Response.ContentType = "text/event-stream";
         httpContext.Response.Headers.CacheControl = "no-cache";

@@ -14,21 +14,18 @@ The product has two parts that run together with Docker Compose:
 
 - **Wiki generation from code.** A catalog agent plans the wiki structure, then content agents write each page in parallel using tools that list, read and search the repository.
 - **Public, private and local repositories.** Submit a Git URL, add credentials for private repositories, or point at a directory mounted into the container.
-- **Separate models per task.** Configure the catalog, content and translation steps with their own model, provider, endpoint and API key. Google Gemini is the default for wiki generation.
+- **Separate models per task.** Configure the catalog, content and translation steps with their own model, provider, endpoint and API key. Google Gemini is the default for wiki generation, and you can run fully local models with LM Studio.
 - **Mind maps and translations.** Background workers generate a mind map for each wiki and translate it into any extra languages you configure.
 - **Incremental updates.** A background worker checks repositories for new commits and passes the changed files to an update agent, so the wiki follows the code.
 - **Offline HTML export.** Download any wiki as a ZIP archive of static HTML pages with Mermaid diagrams and syntax highlighting.
 - **MCP server.** Give AI coding tools repository-scoped tools to search the wiki, browse the directory tree and read files.
-- **Chat assistant.** Ask questions about a repository in the web app, share conversations or embed the assistant in other sites.
+- **Chat assistant.** Ask questions about a repository in the web app, run multi-step Deep Research, share conversations or embed the assistant in other sites.
+- **Codemaps.** Ask a question about a repository and get an interactive codemap that links to the relevant source files.
 - **SQLite or PostgreSQL.** SQLite is the default and needs no extra service.
 
 ## What this fork changes
 
 Compared with upstream OpenDeepWiki, this fork adds a native Gemini client, generates wikis from local directories without cloning, exports wikis as self-contained HTML sites and defaults to English.
-
-<Note>
-The repository also contains code from an earlier Python project (`api/`, the root `package.json`, `src/app/` and `src/components/`). Docker Compose and the .NET solution don't use it, and these docs don't cover it.
-</Note>
 
 ## Next steps
 
@@ -40,7 +37,7 @@ The repository also contains code from an earlier Python project (`api/`, the ro
     Every environment variable the API reads, and where to set it.
   </Card>
   <Card title="AI providers" icon="microchip" href="/guide/ai-providers">
-    Use Gemini, OpenAI, Azure OpenAI, Anthropic or another compatible endpoint.
+    Use Gemini, LM Studio, OpenAI, Azure OpenAI, Anthropic or another compatible endpoint.
   </Card>
   <Card title="Architecture" icon="sitemap" href="/guide/architecture">
     How the API, web app, database, agents and prompts fit together.

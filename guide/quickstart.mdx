@@ -10,7 +10,7 @@ This guide runs the API and web app locally with Docker Compose and generates a 
 - Docker with the Compose plugin (`docker compose`) or the standalone `docker-compose`.
 - `make`, if you want to use the Makefile shortcuts.
 - Node.js and npm, if you use `make build`. That target runs `npm install` and `npm run build` in `web/` on your machine before it builds the images.
-- A Google Gemini API key for wiki generation. The default `compose.yaml` also passes an Anthropic API key to the chat features.
+- A Google Gemini API key for wiki generation. The default `compose.yaml` also passes an Anthropic API key to the chat features. To run without cloud keys, use [LM Studio](/guide/ai-providers#use-lm-studio) instead.
 
 ## Run the stack
 
@@ -22,12 +22,20 @@ This guide runs the API and web app locally with Docker Compose and generates a 
     ```
   </Step>
   <Step title="Create a .env file">
-    Create a file named `.env` in the repository root. Docker Compose reads it to fill in `${...}` values in `compose.yaml`, and the `opendeepwiki` service also loads it with `env_file`, so the file must exist.
+    Copy the example file to `.env` in the repository root. Docker Compose reads `.env` to fill in `${...}` values in `compose.yaml`, and the `opendeepwiki` service also loads it with `env_file`, so the file must exist.
+
+    ```bash
+    cp .env.example .env
+    ```
+
+    Then fill in your keys:
 
     ```bash .env
     GOOGLE_API_KEY=your-gemini-api-key
     CLAUDE_API_KEY=your-anthropic-api-key
     ```
+
+    `.env.example` also has commented-out examples for OpenAI and for local models with LM Studio. See [AI providers](/guide/ai-providers).
 
     `compose.yaml` passes `GOOGLE_API_KEY` to `WIKI_CATALOG_API_KEY` and `WIKI_CONTENT_API_KEY`, and `CLAUDE_API_KEY` to `CHAT_API_KEY`. `.env` files are listed in `.gitignore`, so your keys stay out of Git.
   </Step>
@@ -62,6 +70,8 @@ This guide runs the API and web app locally with Docker Compose and generates a 
     Go to `http://localhost:3000`.
   </Step>
 </Steps>
+
+To deploy on Kubernetes instead, see [Kubernetes with Helm](/guide/configuration#kubernetes-with-helm).
 
 ## Generate your first wiki
 
