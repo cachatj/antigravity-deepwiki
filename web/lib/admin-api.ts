@@ -678,10 +678,24 @@ export interface ModelConfig {
   modelId: string;
   endpoint?: string;
   apiKey?: string;
+  hasApiKey?: boolean;
   isDefault: boolean;
   isActive: boolean;
   description?: string;
   createdAt: string;
+}
+
+export interface ModelConnectionTestRequest {
+  provider?: string;
+  endpoint?: string;
+  apiKey?: string;
+}
+
+export interface ModelConnectionTestResult {
+  connected: boolean;
+  endpoint: string;
+  message?: string;
+  models: string[];
 }
 
 export async function getModelConfigs(): Promise<ModelConfig[]> {
@@ -728,6 +742,28 @@ export async function updateModelConfig(id: string, data: {
 export async function deleteModelConfig(id: string): Promise<void> {
   const url = buildApiUrl(`/api/admin/tools/models/${id}`);
   await fetchWithAuth(url, { method: "DELETE" });
+}
+
+export async function testModelConnection(
+  data: ModelConnectionTestRequest
+): Promise<ModelConnectionTestResult> {
+  const url = buildApiUrl("/api/admin/tools/models/test-connection");
+  const result = await fetchWithAuth(url, {
+    method: "POST",
+    body: JSON.stringify(data),
+  });
+  return result.data;
+}
+
+export async function getLmStudioModels(
+  endpoint?: string
+): Promise<ModelConnectionTestResult> {
+  const params = new URLSearchParams();
+  if (endpoint) params.append("endpoint", endpoint);
+  const query = params.toString();
+  const url = buildApiUrl(`/api/admin/tools/lmstudio/models${query ? `?${query}` : ""}`);
+  const result = await fetchWithAuth(url);
+  return result.data;
 }
 
 // ==================== Chat Provider API ====================

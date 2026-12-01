@@ -305,8 +305,16 @@
     "requestTypeOptions": {
       "OpenAI": "OpenAI",
       "OpenAIResponses": "OpenAI Responses",
-      "Anthropic": "Anthropic"
-    }
+      "Anthropic": "Anthropic",
+      "AzureOpenAI": "Azure OpenAI",
+      "Gemini": "Google Gemini",
+      "LMStudio": "LM Studio (Local)"
+    },
+    "lmStudioEndpointHelper": "When running in Docker, use http://host.docker.internal:1234/v1",
+    "lmStudioApiKeyHelper": "Not required when LM Studio authentication is disabled",
+    "testConnection": "Test Connection / Fetch Models",
+    "testingConnection": "Testing...",
+    "availableModels": "Loaded models (click to apply)"
   },
   "chatAssistant": {
     "title": "Chat Assistant Configuration",
@@ -460,9 +468,24 @@
     "setAsDefault": "Set as default model",
     "enable": "Enable",
     "custom": "Custom",
+    "providerLmStudio": "LM Studio (Local)",
     "namePlaceholder": "e.g., GPT-4o",
+    "lmStudioNamePlaceholder": "e.g., LM Studio (Gemma 4)",
     "modelIdPlaceholder": "e.g., gpt-4o",
+    "lmStudioModelIdPlaceholder": "e.g., google/gemma-4-e4b",
     "endpointPlaceholder": "Optional, leave empty for default endpoint",
+    "lmStudioEndpointPlaceholder": "http://127.0.0.1:1234/v1",
+    "lmStudioEndpointHelper": "When running in Docker, use http://host.docker.internal:1234/v1",
+    "lmStudioApiKeyPlaceholder": "Optional (not required when LM Studio auth is disabled)",
+    "lmStudioApiKeyHelper": "Not required when LM Studio authentication is disabled",
+    "testConnection": "Test Connection / Fetch Models",
+    "testingConnection": "Testing...",
+    "connectionSuccess": "Connected ({count} models available)",
+    "connectionSuccessNoModels": "Connected, but no models are currently loaded",
+    "connectionFailed": "Connection failed",
+    "availableModels": "Loaded models (click to select)",
+    "useDockerEndpoint": "Use Docker URL",
+    "useLocalEndpoint": "Use Local URL",
     "modelDesc": "Model description",
     "deleteWarning": "Are you sure you want to delete this model configuration? This action cannot be undone."
   },

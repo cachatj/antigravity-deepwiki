@@ -17,7 +17,9 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   getSettings,
   updateSettings,
+  testModelConnection,
   SystemSetting,
+  ModelConnectionTestResult,
 } from "@/lib/admin-api";
 import {
   Loader2,
@@ -27,9 +29,15 @@ import {
   Shield,
   Bot,
   Globe,
+  Plug,
+  CheckCircle,
+  XCircle,
 } from "lucide-react";
 import { toast } from "sonner";
 import { useTranslations } from "@/hooks/use-translations";
+
+const LM_STUDIO_LOCAL_ENDPOINT = "http://127.0.0.1:1234/v1";
+const LM_STUDIO_DEFAULT_MODEL = "google/gemma-4-e4b";
 
 type SettingGroupId = "default" | "aiContent" | "aiCatalog" | "aiTranslation" | "aiRuntime" | "aiOther";
 
@@ -44,6 +52,8 @@ export default function AdminSettingsPage() {
   const [saving, setSaving] = useState(false);
   const [activeCategory, setActiveCategory] = useState("general");
   const [editedValues, setEditedValues] = useState<Record<string, string>>({});
+  const [testingKey, setTestingKey] = useState<string | null>(null);
+  const [connectionResults, setConnectionResults] = useState<Record<string, ModelConnectionTestResult>>({});
   const t = useTranslations();
 
   const categoryIcons: Record<string, React.ReactNode> = {
@@ -58,7 +68,7 @@ export default function AdminSettingsPage() {
     security: t('admin.settings.security'),
   };
 
-  const requestTypeOptions = ["OpenAI", "OpenAIResponses", "Anthropic"];
+  const requestTypeOptions = ["OpenAI", "OpenAIResponses", "Anthropic", "AzureOpenAI", "Gemini", "LMStudio"];
 
   const resolveAiGroupId = useCallback((key: string): SettingGroupId => {
     const upperKey = key.toUpperCase();
@@ -154,12 +164,77 @@ export default function AdminSettingsPage() {
       .join(" ");
   }, []);
 
-  const handleFieldChange = useCallback((key: string, value: string) => {
-    setEditedValues((prev) => ({
-      ...prev,
-      [key]: value,
-    }));
+  const getSettingPrefix = useCallback((key: string): string | null => {
+    for (const suffix of ["_REQUEST_TYPE", "_ENDPOINT", "_API_KEY", "_MODEL"]) {
+      if (key.endsWith(suffix)) {
+        return key.slice(0, -suffix.length);
+      }
+    }
+    return null;
   }, []);
+
+  const handleFieldChange = useCallback((key: string, value: string) => {
+    setEditedValues((prev) => {
+      const next = {
+        ...prev,
+        [key]: value,
+      };
+      if (key.endsWith("_REQUEST_TYPE") && value === "LMStudio") {
+        const prefix = key.slice(0, -"_REQUEST_TYPE".length);
+        const endpointKey = `${prefix}_ENDPOINT`;
+        const modelKey = `${prefix}_MODEL`;
+        if (endpointKey in prev && !prev[endpointKey]?.trim()) {
+          next[endpointKey] = LM_STUDIO_LOCAL_ENDPOINT;
+        }
+        if (
+          modelKey in prev &&
+          (!prev[modelKey]?.trim() || prev[modelKey]?.trim() === "gemini-3.8-flash")
+        ) {
+          next[modelKey] = LM_STUDIO_DEFAULT_MODEL;
+        }
+      }
+      return next;
+    });
+  }, []);
+
+  const handleTestEndpoint = useCallback(
+    async (endpointKey: string, prefix: string) => {
+      setTestingKey(endpointKey);
+      try {
+        const endpoint = editedValues[endpointKey]?.trim() || LM_STUDIO_LOCAL_ENDPOINT;
+        const apiKey = editedValues[`${prefix}_API_KEY`]?.trim() || undefined;
+        const result = await testModelConnection({
+          provider: "LMStudio",
+          endpoint,
+          apiKey,
+        });
+        setConnectionResults((prev) => ({ ...prev, [endpointKey]: result }));
+        if (result.connected) {
+          if (result.endpoint) {
+            handleFieldChange(endpointKey, result.endpoint);
+          }
+          toast.success(result.message || t('admin.models.connectionSuccess', { count: result.models.length }));
+        } else {
+          toast.error(result.message || t('admin.models.connectionFailed'));
+        }
+      } catch (error) {
+        const message = error instanceof Error ? error.message : t('admin.models.connectionFailed');
+        setConnectionResults((prev) => ({
+          ...prev,
+          [endpointKey]: {
+            connected: false,
+            endpoint: editedValues[endpointKey] || LM_STUDIO_LOCAL_ENDPOINT,
+            message,
+            models: [],
+          },
+        }));
+        toast.error(message);
+      } finally {
+        setTestingKey(null);
+      }
+    },
+    [editedValues, handleFieldChange, t]
+  );
 
   const handleSave = async () => {
     setSaving(true);
@@ -398,8 +473,15 @@ export default function AdminSettingsPage() {
                                     lowerKey.includes("secret") ||
                                     lowerKey.includes("password");
                                   const isSelectField = setting.key.endsWith("_REQUEST_TYPE");
+                                  const isEndpointField = setting.key.endsWith("_ENDPOINT");
+                                  const isApiKeyField = setting.key.endsWith("_API_KEY");
+                                  const settingPrefix = getSettingPrefix(setting.key);
+                                  const isLmStudioContext =
+                                    settingPrefix !== null &&
+                                    editedValues[`${settingPrefix}_REQUEST_TYPE`] === "LMStudio";
                                   const currentValue = editedValues[setting.key] || "";
                                   const hasPendingChange = currentValue !== (setting.value || "");
+                                  const endpointTestResult = connectionResults[setting.key];
 
                                   return (
                                     <div
@@ -451,16 +533,102 @@ export default function AdminSettingsPage() {
                                           className="font-mono text-sm"
                                         />
                                       ) : isSensitiveField ? (
-                                        <Input
-                                          type="password"
-                                          value={currentValue}
-                                          onChange={(e) => handleFieldChange(setting.key, e.target.value)}
-                                        />
+                                        <div className="space-y-1.5">
+                                          <Input
+                                            type="password"
+                                            value={currentValue}
+                                            onChange={(e) => handleFieldChange(setting.key, e.target.value)}
+                                            placeholder={
+                                              isApiKeyField && isLmStudioContext
+                                                ? t('admin.mcps.optional')
+                                                : undefined
+                                            }
+                                          />
+                                          {isApiKeyField && isLmStudioContext && (
+                                            <p className="text-xs text-muted-foreground">
+                                              {t('admin.settings.lmStudioApiKeyHelper')}
+                                            </p>
+                                          )}
+                                        </div>
                                       ) : (
-                                        <Input
-                                          value={currentValue}
-                                          onChange={(e) => handleFieldChange(setting.key, e.target.value)}
-                                        />
+                                        <div className="space-y-2">
+                                          <Input
+                                            value={currentValue}
+                                            onChange={(e) => handleFieldChange(setting.key, e.target.value)}
+                                            placeholder={
+                                              isEndpointField && isLmStudioContext
+                                                ? LM_STUDIO_LOCAL_ENDPOINT
+                                                : undefined
+                                            }
+                                          />
+                                          {isEndpointField && isLmStudioContext && settingPrefix && (
+                                            <div className="space-y-2">
+                                              <p className="text-xs text-muted-foreground">
+                                                {t('admin.settings.lmStudioEndpointHelper')}
+                                              </p>
+                                              <Button
+                                                type="button"
+                                                variant="outline"
+                                                size="sm"
+                                                onClick={() => handleTestEndpoint(setting.key, settingPrefix)}
+                                                disabled={testingKey === setting.key}
+                                              >
+                                                {testingKey === setting.key ? (
+                                                  <Loader2 className="mr-2 h-3.5 w-3.5 animate-spin" />
+                                                ) : (
+                                                  <Plug className="mr-2 h-3.5 w-3.5" />
+                                                )}
+                                                {testingKey === setting.key
+                                                  ? t('admin.settings.testingConnection')
+                                                  : t('admin.settings.testConnection')}
+                                              </Button>
+                                              {endpointTestResult && (
+                                                <div
+                                                  className={`rounded-md border p-2.5 text-xs space-y-1.5 ${
+                                                    endpointTestResult.connected
+                                                      ? "border-green-500/40 bg-green-500/10 text-green-700 dark:text-green-300"
+                                                      : "border-red-500/40 bg-red-500/10 text-red-700 dark:text-red-300"
+                                                  }`}
+                                                >
+                                                  <div className="flex items-center gap-1.5 font-medium">
+                                                    {endpointTestResult.connected ? (
+                                                      <CheckCircle className="h-3.5 w-3.5 shrink-0" />
+                                                    ) : (
+                                                      <XCircle className="h-3.5 w-3.5 shrink-0" />
+                                                    )}
+                                                    <span>{endpointTestResult.message}</span>
+                                                  </div>
+                                                  {endpointTestResult.connected &&
+                                                    endpointTestResult.models.length > 0 && (
+                                                      <div className="space-y-1">
+                                                        <p className="text-[11px] font-medium text-foreground">
+                                                          {t('admin.settings.availableModels')}
+                                                        </p>
+                                                        <div className="flex max-h-24 flex-wrap gap-1 overflow-y-auto">
+                                                          {endpointTestResult.models.map((modelId) => (
+                                                            <button
+                                                              key={modelId}
+                                                              type="button"
+                                                              onClick={() =>
+                                                                handleFieldChange(`${settingPrefix}_MODEL`, modelId)
+                                                              }
+                                                              className={`rounded border px-1.5 py-0.5 font-mono text-[11px] transition ${
+                                                                editedValues[`${settingPrefix}_MODEL`] === modelId
+                                                                  ? "border-primary bg-primary text-primary-foreground"
+                                                                  : "border-border bg-background text-foreground hover:border-primary"
+                                                              }`}
+                                                            >
+                                                              {modelId}
+                                                            </button>
+                                                          ))}
+                                                        </div>
+                                                      </div>
+                                                    )}
+                                                </div>
+                                              )}
+                                            </div>
+                                          )}
+                                        </div>
                                       )}
                                     </div>
                                   );

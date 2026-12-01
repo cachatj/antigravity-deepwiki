@@ -163,3 +163,24 @@ public class ModelConfigDto
     public string? Description { get; set; }
     public DateTime CreatedAt { get; set; }
 }
+
+/// <summary>
+/// Request to test connection and discover available models from a provider endpoint
+/// </summary>
+public class ModelConnectionTestRequest
+{
+    public string? Provider { get; set; }
+    public string? Endpoint { get; set; }
+    public string? ApiKey { get; set; }
+}
+
+/// <summary>
+/// Result of testing provider connectivity and fetching available models
+/// </summary>
+public class ModelConnectionTestResult
+{
+    public bool Connected { get; set; }
+    public string Endpoint { get; set; } = string.Empty;
+    public string? Message { get; set; }
+    public List<string> Models { get; set; } = new();
+}
