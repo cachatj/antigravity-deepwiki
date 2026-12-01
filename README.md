@@ -124,7 +124,7 @@ DeepWiki now implements a flexible provider-based model selection system support
 
 ### Supported Providers and Models
 
-- **Google**: Default `gemini-3.8-flash` (`gemini-2.5-flash` is retired for new API keys), also supports `gemini-3.5-flash-lite`, `gemini-3.1-pro-preview`, etc.
+- **Google**: Default `gemini-3.8-flash` (`gemini-4-neon` is retired for new API keys), also supports `gemini-3.5-flash-lite`, `gemini-3.1-pro-preview`, etc.
 - **OpenAI**: Default `gpt-5-nano`, also supports `gpt-5`, `4o`, etc.
 - **OpenRouter**: Access to multiple models via a unified API, including Claude, Llama, Mistral, etc.
 - **Azure OpenAI**: Default `gpt-4o`, also supports `o4-mini`, etc.

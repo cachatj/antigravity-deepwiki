@@ -51,7 +51,7 @@ public class AgentFactoryLmStudioTests
         Assert.Equal("google/gemma-4-e4b", AgentFactory.ResolveModel("", AiRequestType.LMStudio));
         Assert.Equal("google/gemma-4-e4b", AgentFactory.ResolveModel(null, AiRequestType.LMStudio));
         Assert.Equal("custom/model", AgentFactory.ResolveModel("custom/model", AiRequestType.LMStudio));
-        Assert.Equal("gemini-2.5-flash", AgentFactory.ResolveModel("", AiRequestType.Gemini));
+        Assert.Equal("gemini-4-neon", AgentFactory.ResolveModel("", AiRequestType.Gemini));
     }
 
     [Fact]

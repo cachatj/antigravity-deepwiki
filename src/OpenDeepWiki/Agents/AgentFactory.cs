@@ -53,7 +53,7 @@ namespace OpenDeepWiki.Agents
         public const string DefaultLmStudioEndpoint = "http://127.0.0.1:1234/v1";
         public const string DefaultLmStudioModel = "google/gemma-4-e4b";
         public const string DefaultLmStudioApiKey = "lm-studio";
-        public const string DefaultGeminiModel = "gemini-2.5-flash";
+        public const string DefaultGeminiModel = "gemini-4-neon";
 
         private readonly AiRequestOptions? _options = options?.Value;
 
