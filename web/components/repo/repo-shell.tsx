@@ -8,7 +8,7 @@ import type * as PageTree from "fumadocs-core/page-tree";
 import type { RepoTreeNode, RepoBranchesResponse } from "@/types/repository";
 import { BranchLanguageSelector } from "./branch-language-selector";
 import { fetchRepoTree, fetchRepoBranches } from "@/lib/repository-api";
-import { Network, Download } from "lucide-react";
+import { Network, Compass } from "lucide-react";
 import { ChatAssistant, buildCatalogMenu } from "@/components/chat";
 import { useTranslations } from "@/hooks/use-translations";
 import { WikiExport } from "./wiki-export";
@@ -89,7 +89,6 @@ export function RepoShell({
   const [currentBranch, setCurrentBranch] = useState(initialBranch || "");
   const [currentLanguage, setCurrentLanguage] = useState(initialLanguage || "");
   const [isLoading, setIsLoading] = useState(false);
-  const [isExporting, setIsExporting] = useState(false);
 
   // Extract the current document path from the pathname
   const currentDocPath = React.useMemo(() => {
@@ -145,10 +144,15 @@ export function RepoShell({
   // Build query string - prefer URL params, keep current URL params in links
   const queryString = searchParams.toString();
 
-  // Build mind map link
+  // Build mind map and codemap links
   const mindMapUrl = queryString 
     ? `/${owner}/${repo}/mindmap?${queryString}` 
     : `/${owner}/${repo}/mindmap`;
+  const codemapUrl = queryString
+    ? `/${owner}/${repo}/codemap?${queryString}`
+    : `/${owner}/${repo}/codemap`;
+  const isMindMapActive = pathname === `/${owner}/${repo}/mindmap`;
+  const isCodemapActive = pathname === `/${owner}/${repo}/codemap`;
 
 
   const tree = convertToPageTree(nodes, owner, repo, queryString);
@@ -169,10 +173,25 @@ export function RepoShell({
       <div className="space-y-2">
         <Link
           href={mindMapUrl}
-          className="flex items-center gap-2 px-3 py-2 rounded-lg bg-blue-500/10 border border-blue-500/30 text-blue-700 dark:text-blue-300 hover:bg-blue-500/20 transition-colors"
+          className={`flex items-center gap-2 px-3 py-2 rounded-lg border transition-colors ${
+            isMindMapActive
+              ? "bg-blue-500/20 border-blue-500/60 text-blue-800 dark:text-blue-200"
+              : "bg-blue-500/10 border-blue-500/30 text-blue-700 dark:text-blue-300 hover:bg-blue-500/20"
+          }`}
         >
           <Network className="h-4 w-4" />
           <span className="font-medium text-sm">{t("mindmap.title")}</span>
+        </Link>
+        <Link
+          href={codemapUrl}
+          className={`flex items-center gap-2 px-3 py-2 rounded-lg border transition-colors ${
+            isCodemapActive
+              ? "bg-violet-500/20 border-violet-500/60 text-violet-800 dark:text-violet-200"
+              : "bg-violet-500/10 border-violet-500/30 text-violet-700 dark:text-violet-300 hover:bg-violet-500/20"
+          }`}
+        >
+          <Compass className="h-4 w-4" />
+          <span className="font-medium text-sm">{t("sidebar.codemap")}</span>
         </Link>
         <WikiExport
           owner={owner}

@@ -1,9 +1,10 @@
 "use client";
 
-import { useEffect, useRef, useState, useCallback, useMemo } from "react";
+import { useEffect, useRef, useState, useCallback, useMemo, useSyncExternalStore } from "react";
 import { Download, ZoomIn, ZoomOut, RotateCcw, List, Network } from "lucide-react";
 import { useTheme } from "next-themes";
 import { useTranslations } from "@/hooks/use-translations";
+import { buildFileUrl } from "@/lib/git-url";
 
 interface MindMapViewerProps {
   content: string;
@@ -408,9 +409,20 @@ function drawMindMap(
 /**
  * List view node
  */
-function ListNodeItem({ node, gitUrl, branch }: { node: TreeNode; gitUrl: string; branch: string }) {
+function ListNodeItem({
+  node,
+  gitUrl,
+  branch,
+  owner,
+}: {
+  node: TreeNode;
+  gitUrl?: string;
+  branch: string;
+  owner: string;
+}) {
   const [expanded, setExpanded] = useState(true);
   const hasChildren = node.children.length > 0;
+  const fileUrl = node.filePath ? buildFileUrl(gitUrl, branch, node.filePath, owner) : null;
 
   const levelColors = [
     "border-l-pink-500",
@@ -428,22 +440,33 @@ function ListNodeItem({ node, gitUrl, branch }: { node: TreeNode; gitUrl: string
         onClick={() => hasChildren && setExpanded(!expanded)}
       >
         <span className={`text-sm ${hasChildren ? "font-medium" : ""}`}>{node.title}</span>
-        {node.filePath && (
-          <a
-            href={buildFileUrl(gitUrl, branch, node.filePath)}
-            target="_blank"
-            rel="noopener noreferrer"
-            onClick={(e) => e.stopPropagation()}
-            className="text-xs text-fd-muted-foreground hover:text-fd-foreground"
-          >
-            <code className="bg-fd-muted px-1 rounded">{node.filePath}</code>
-          </a>
-        )}
+        {node.filePath &&
+          (fileUrl ? (
+            <a
+              href={fileUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={(e) => e.stopPropagation()}
+              className="text-xs text-fd-muted-foreground hover:text-fd-foreground"
+            >
+              <code className="bg-fd-muted px-1 rounded">{node.filePath}</code>
+            </a>
+          ) : (
+            <code className="text-xs text-fd-muted-foreground bg-fd-muted px-1 rounded">
+              {node.filePath}
+            </code>
+          ))}
       </div>
       {hasChildren && expanded && (
         <div className="ml-2">
           {node.children.map((child, i) => (
-            <ListNodeItem key={`${child.title}-${i}`} node={child} gitUrl={gitUrl} branch={branch} />
+            <ListNodeItem
+              key={`${child.title}-${i}`}
+              node={child}
+              gitUrl={gitUrl}
+              branch={branch}
+              owner={owner}
+            />
           ))}
         </div>
       )}
@@ -451,19 +474,7 @@ function ListNodeItem({ node, gitUrl, branch }: { node: TreeNode; gitUrl: string
   );
 }
 
-function buildFileUrl(gitUrl: string, branch: string, filePath: string): string {
-  let url = gitUrl.replace(/\.git$/, "").trim();
-  if (url.startsWith("git@")) {
-    url = url.replace("git@", "https://").replace(":", "/");
-  }
-  url = url.replace(/\/$/, "");
-
-  if (url.includes("github.com")) return `${url}/blob/${branch}/${filePath}`;
-  if (url.includes("gitlab")) return `${url}/-/blob/${branch}/${filePath}`;
-  if (url.includes("gitee.com")) return `${url}/blob/${branch}/${filePath}`;
-  if (url.includes("bitbucket.org")) return `${url}/src/${branch}/${filePath}`;
-  return `${url}/blob/${branch}/${filePath}`;
-}
+const emptySubscribe = () => () => {};
 
 export function MindMapViewer({ content, owner, repo, branch = "main", gitUrl }: MindMapViewerProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -471,7 +482,11 @@ export function MindMapViewer({ content, owner, repo, branch = "main", gitUrl }:
   const [viewMode, setViewMode] = useState<ViewMode>("mindmap");
   const [scale, setScale] = useState(1);
   const [baseScale, setBaseScale] = useState(1);
-  const [mounted, setMounted] = useState(false);
+  const mounted = useSyncExternalStore(
+    emptySubscribe,
+    () => true,
+    () => false,
+  );
   const { resolvedTheme } = useTheme();
   const t = useTranslations();
 
@@ -479,10 +494,6 @@ export function MindMapViewer({ content, owner, repo, branch = "main", gitUrl }:
   const repoName = `${owner}/${repo}`;
   const treeNodes = useMemo(() => parseMindMapContent(content), [content]);
   const isDark = resolvedTheme === "dark";
-
-  useEffect(() => {
-    setMounted(true);
-  }, []);
 
   // Mouse wheel zoom
   useEffect(() => {
@@ -648,7 +659,7 @@ export function MindMapViewer({ content, owner, repo, branch = "main", gitUrl }:
           <div className="text-sm text-fd-muted-foreground mb-4">{t("mindmap.tips.expand")} • {t("mindmap.tips.link")}</div>
           <div className="space-y-1">
             {treeNodes.map((node, index) => (
-              <ListNodeItem key={`${node.title}-${index}`} node={node} gitUrl={defaultGitUrl} branch={branch} />
+              <ListNodeItem key={`${node.title}-${index}`} node={node} gitUrl={defaultGitUrl} branch={branch} owner={owner} />
             ))}
           </div>
         </div>

@@ -152,5 +152,18 @@
     "zoomIn": "Zoom in",
     "resetView": "Reset view",
     "close": "Close (ESC)"
+  },
+  "codemap": {
+    "title": "Codemap",
+    "description": "Ask an architectural question about {owner}/{repo} to generate a source-grounded walkthrough with diagrams and clickable citations.",
+    "placeholder": "Ask how a feature, flow, or subsystem works...",
+    "generate": "Generate Codemap",
+    "stop": "Stop",
+    "examplesLabel": "Try:",
+    "emptyTitle": "Explore code paths interactively",
+    "emptyDescription": "Ask a question above or pick an example prompt to trace execution flows across files with live Mermaid diagrams and inline source inspection.",
+    "phaseAnalyzing": "Analyzing code",
+    "phaseInitial": "Generating initial codemap",
+    "phaseDiagrams": "Generating diagrams and guides"
   }
 }
