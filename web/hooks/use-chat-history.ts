@@ -35,6 +35,16 @@ export interface TokenUsage {
 }
 
 /**
+ * Deep research stage metadata attached to an assistant response
+ */
+export interface ResearchStageInfo {
+  iteration: number
+  maxIterations: number
+  topic: string
+  isFinal: boolean
+}
+
+/**
  * Content block type
  */
 export type ContentBlockType = 'thinking' | 'text' | 'tool_call'
@@ -62,6 +72,7 @@ export interface ChatMessage {
   toolCalls?: ToolCall[]     // Tool calls (backward compatible)
   toolResult?: ToolResult    // Tool result
   tokenUsage?: TokenUsage    // Token usage statistics
+  researchStage?: ResearchStageInfo // Deep research round metadata
   timestamp: number
 }
 

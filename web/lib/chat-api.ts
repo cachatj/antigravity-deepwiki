@@ -7,10 +7,27 @@
 
 import { getApiProxyUrl } from './env'
 import { getToken } from './auth-api'
-import { ChatMessage, ToolCall, ToolResult, QuotedText, ContentBlock, TokenUsage } from '@/hooks/use-chat-history'
+import {
+  ChatMessage,
+  ToolCall,
+  ToolResult,
+  QuotedText,
+  ContentBlock,
+  TokenUsage,
+  ResearchStageInfo,
+} from '@/hooks/use-chat-history'
 
 // Re-export types for use by other modules
-export type { ChatMessage, ToolCall, ToolResult, QuotedText }
+export type { ChatMessage, ToolCall, ToolResult, QuotedText, ResearchStageInfo }
+
+/** Chat mode selector */
+export type ChatMode = 'standard' | 'deep_research'
+
+/** Exact continuation prompt recognized by the backend Deep Research topic anchor */
+export const CONTINUE_RESEARCH_PROMPT = 'Continue the research'
+
+/** Default maximum iterations for structured deep research */
+export const MAX_RESEARCH_ITERATIONS = 5
 
 const API_BASE_URL = getApiProxyUrl()
 
@@ -119,12 +136,21 @@ export interface ChatRequest {
   modelId: string
   context: DocContext
   appId?: string
+  mode?: ChatMode
+  researchIteration?: number
 }
 
 /**
  * SSE event type
  */
-export type SSEEventType = 'content' | 'thinking' | 'tool_call' | 'tool_result' | 'done' | 'error'
+export type SSEEventType =
+  | 'content'
+  | 'thinking'
+  | 'tool_call'
+  | 'tool_result'
+  | 'research_stage'
+  | 'done'
+  | 'error'
 
 /**
  * Thinking event data
@@ -259,7 +285,15 @@ export interface DoneInfo {
  */
 export interface SSEEvent {
   type: SSEEventType
-  data: string | ThinkingEvent | ToolCall | ToolCallEvent | ToolResult | DoneInfo | ErrorInfo
+  data:
+    | string
+    | ThinkingEvent
+    | ToolCall
+    | ToolCallEvent
+    | ToolResult
+    | ResearchStageInfo
+    | DoneInfo
+    | ErrorInfo
 }
 
 /**
@@ -282,9 +316,28 @@ export interface ChatAssistantConfig {
 }
 
 /**
+ * Normalize a raw research_stage payload from SSE
+ */
+function normalizeResearchStage(raw: unknown): ResearchStageInfo {
+  const record = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>
+  const rawMax = Number(record.maxIterations)
+  const maxIterations = Number.isFinite(rawMax) && rawMax >= 1 ? Math.floor(rawMax) : MAX_RESEARCH_ITERATIONS
+  const rawIter = Number(record.iteration)
+  const iteration = Number.isFinite(rawIter) && rawIter >= 1
+    ? Math.min(maxIterations, Math.floor(rawIter))
+    : 1
+  const topic = typeof record.topic === 'string' ? record.topic : ''
+  const isFinal = typeof record.isFinal === 'boolean'
+    ? record.isFinal
+    : iteration >= maxIterations
+
+  return { iteration, maxIterations, topic, isFinal }
+}
+
+/**
  * Parse SSE line
  */
-function parseSSELine(line: string): SSEEvent | null {
+export function parseSSELine(line: string): SSEEvent | null {
   if (!line.startsWith('data: ')) {
     return null
   }
@@ -295,7 +348,14 @@ function parseSSELine(line: string): SSEEvent | null {
   }
   
   try {
-    return JSON.parse(jsonStr) as SSEEvent
+    const parsed = JSON.parse(jsonStr) as SSEEvent
+    if (parsed && parsed.type === 'research_stage') {
+      return {
+        type: 'research_stage',
+        data: normalizeResearchStage(parsed.data),
+      }
+    }
+    return parsed
   } catch {
     // If parsing fails, it may be plain text content
     return {
@@ -320,15 +380,25 @@ export interface StreamChatOptions {
 }
 
 /**
- * Create fetch request with timeout
+ * Create fetch request with timeout and external abort signal support
  */
 async function fetchWithTimeout(
   url: string,
   options: RequestInit,
-  timeoutMs: number
+  timeoutMs: number,
+  externalSignal?: AbortSignal
 ): Promise<Response> {
   const controller = new AbortController()
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs)
+  const handleExternalAbort = () => controller.abort()
+
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort()
+    } else {
+      externalSignal.addEventListener('abort', handleExternalAbort, { once: true })
+    }
+  }
   
   try {
     const response = await fetch(url, {
@@ -338,6 +408,7 @@ async function fetchWithTimeout(
     return response
   } finally {
     clearTimeout(timeoutId)
+    externalSignal?.removeEventListener('abort', handleExternalAbort)
   }
 }
 
@@ -407,7 +478,8 @@ export async function* streamChat(
           headers,
           body: JSON.stringify(request),
         },
-        timeoutMs
+        timeoutMs,
+        signal
       )
       
       if (!response.ok) {
@@ -520,6 +592,19 @@ export async function* streamChat(
       }
       
     } catch (err) {
+      // Handle explicit caller cancellation without retrying
+      if (signal?.aborted) {
+        yield {
+          type: 'error',
+          data: {
+            code: 'ABORTED',
+            message: 'Request cancelled',
+            retryable: false,
+          },
+        }
+        return
+      }
+
       // Handle timeout error
       if (err instanceof Error && err.name === 'AbortError') {
         const errorInfo: ErrorInfo = {
@@ -750,5 +835,135 @@ export function toChatMessageDto(message: ChatMessage): ChatMessageDto {
     quotedText: message.quotedText,
     toolCalls: message.toolCalls,
     toolResult: message.toolResult,
+  }
+}
+
+/**
+ * Returns whether a message content is the deep research continuation prompt.
+ */
+export function isContinueResearchPrompt(content: string): boolean {
+  return content.trim().toLowerCase() === CONTINUE_RESEARCH_PROMPT.toLowerCase()
+}
+
+/**
+ * Detects whether an assistant deep research response has already delivered a final conclusion.
+ */
+export function isResearchConclusionContent(content: string): boolean {
+  if (!content.trim()) {
+    return false
+  }
+  if (/^##\s+Final Conclusion\b/im.test(content)) {
+    return true
+  }
+  const hasNextSteps = /##\s+Next Steps\b/i.test(content) || /\bnext (iteration|round)\b/i.test(content)
+  if (!hasNextSteps && /This concludes (our research|the deep research process)|This completes our investigation/i.test(content)) {
+    return true
+  }
+  return false
+}
+
+/**
+ * Determines whether another deep research iteration can follow the given stage & response content.
+ */
+export function canContinueResearch(
+  stage: ResearchStageInfo | undefined,
+  content: string
+): boolean {
+  if (!stage) {
+    return false
+  }
+  if (stage.isFinal || stage.iteration >= stage.maxIterations) {
+    return false
+  }
+  // Round 1 establishes the research plan; only short-circuit early from Round 2 onward
+  // unless an explicit "## Final Conclusion" heading was emitted.
+  if (stage.iteration >= 2 && isResearchConclusionContent(content)) {
+    return false
+  }
+  if (/^##\s+Final Conclusion\b/im.test(content)) {
+    return false
+  }
+  return true
+}
+
+/**
+ * Computes the next 1-based research iteration number clamped to maxIterations.
+ */
+export function getNextResearchIteration(stage: ResearchStageInfo): number {
+  const max = stage.maxIterations > 0 ? stage.maxIterations : MAX_RESEARCH_ITERATIONS
+  return Math.min(max, Math.max(1, stage.iteration) + 1)
+}
+
+export interface BuildChatRequestParams {
+  messages: ChatMessage[]
+  modelId: string
+  context: DocContext
+  appId?: string
+  mode?: ChatMode
+  researchIteration?: number
+}
+
+/**
+ * Builds a ChatRequest payload for either standard or deep_research mode.
+ */
+export function buildChatRequest(params: BuildChatRequestParams): ChatRequest {
+  const { messages, modelId, context, appId, mode = 'standard', researchIteration = 1 } = params
+  const payload: ChatRequest = {
+    messages: messages.map(toChatMessageDto),
+    modelId,
+    context,
+    appId,
+  }
+
+  if (mode === 'deep_research') {
+    const normalizedIteration = Math.min(
+      MAX_RESEARCH_ITERATIONS,
+      Math.max(1, Math.floor(researchIteration || 1))
+    )
+    payload.mode = 'deep_research'
+    payload.researchIteration = normalizedIteration
+  } else {
+    payload.mode = 'standard'
+  }
+
+  return payload
+}
+
+export interface BuildContinueResearchRequestParams {
+  messages: ChatMessage[]
+  modelId: string
+  context: DocContext
+  appId?: string
+  currentIteration: number
+  maxIterations?: number
+}
+
+/**
+ * Builds the next-round Deep Research ChatRequest appending the canonical continuation prompt.
+ */
+export function buildContinueResearchRequest(
+  params: BuildContinueResearchRequestParams
+): ChatRequest {
+  const {
+    messages,
+    modelId,
+    context,
+    appId,
+    currentIteration,
+    maxIterations = MAX_RESEARCH_ITERATIONS,
+  } = params
+  const nextIteration = Math.min(maxIterations, Math.max(1, Math.floor(currentIteration || 1)) + 1)
+  const continuationDto: ChatMessageDto = {
+    role: 'user',
+    content: CONTINUE_RESEARCH_PROMPT,
+  }
+
+  return {
+    messages: [...messages.map(toChatMessageDto), continuationDto],
+    modelId,
+    context,
+    appId,
+    mode: 'deep_research',
+    researchIteration: nextIteration,
   }
 }
