@@ -33,7 +33,7 @@ custom implementation of DeepWiki codebase documentation system, specifically de
 #API_KEYS 
 
 # Docker Compose Build + Docker Compose Up
-docker compose build --no-cache web && docker compose up -d
+docker compose build --no-cache && docker compose up -d
 
 # Run with Docker Compose
 docker-compose up
