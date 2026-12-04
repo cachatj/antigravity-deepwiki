@@ -3,7 +3,11 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
 import { NextIntlClientProvider } from "next-intl";
 import adminMessages from "@/i18n/messages/en/admin.json";
-import type { ProcessingLogItem, ProcessingLogResponse } from "@/types/repository";
+import {
+  ProcessingStepMap,
+  type ProcessingLogItem,
+  type ProcessingLogResponse,
+} from "@/types/repository";
 import { fetchProcessingLogs } from "@/lib/repository-api";
 import { ProcessingLogsPanel } from "../_components/processing-logs-panel";
 import {
@@ -122,6 +126,251 @@ describe("processing-log-utils", () => {
         makeLog(9, { toolName: "ReadFile", message: "Read src/error-handler.ts" })
       )
     ).toBe("tool");
+  });
+
+  it("classifies wiki-logging completion summaries with 0 failed as completed, not error", () => {
+    expect(
+      classifyProcessingLog(
+        makeLog(10, {
+          step: 3,
+          stepName: "Translation",
+          message: "Translation completed (en -> zh): 5 succeeded, 0 failed, 0 skipped in 12.1s",
+        })
+      )
+    ).toBe("completed");
+
+    expect(
+      classifyProcessingLog(
+        makeLog(11, {
+          step: 1,
+          stepName: "Catalog",
+          message:
+            "Catalog structure generation completed (en): planned 12 documents (18 catalog nodes) in 9.3s",
+        })
+      )
+    ).toBe("completed");
+
+    expect(
+      classifyProcessingLog(
+        makeLog(12, {
+          step: 3,
+          stepName: "Translation",
+          message: "Translation task completed (en -> zh) for acme/docs-repo@main in 25.0s",
+        })
+      )
+    ).toBe("completed");
+
+    expect(
+      classifyProcessingLog(
+        makeLog(13, {
+          step: 4,
+          stepName: "MindMap",
+          message:
+            "Architecture mind map generation completed (en): 24 nodes (3.8 KB) in 14.2s",
+        })
+      )
+    ).toBe("completed");
+
+    expect(
+      classifyProcessingLog(
+        makeLog(14, {
+          step: 4,
+          stepName: "MindMap",
+          message: "[mindmap] Mind map worker completed for acme/docs-repo@main (en) in 14.2s",
+        })
+      )
+    ).toBe("completed");
+
+    expect(
+      classifyProcessingLog(
+        makeLog(15, {
+          step: 3,
+          stepName: "Translation",
+          message: "Mind map translation completed (-> zh) in 5.1s",
+        })
+      )
+    ).toBe("completed");
+
+    expect(
+      classifyProcessingLog(
+        makeLog(16, {
+          step: 2,
+          stepName: "Content",
+          message:
+            "Incremental wiki update completed (en) for 3 changed file(s) in 18.4s",
+        })
+      )
+    ).toBe("completed");
+
+    expect(
+      classifyProcessingLog(
+        makeLog(17, {
+          step: 2,
+          stepName: "Content",
+          message:
+            "[incremental] Incremental update completed for acme/docs-repo@main (abc1234..def5678): 3 changed file(s), 1 language(s) updated in 18.4s",
+        })
+      )
+    ).toBe("completed");
+
+    // Non-milestone zero-failure summaries must stay info while real failure counts stay error
+    expect(
+      classifyProcessingLog(
+        makeLog(18, { message: "Summary: 5 succeeded, 0 failed, 0 skipped" })
+      )
+    ).toBe("info");
+    expect(
+      classifyProcessingLog(
+        makeLog(19, { message: "Summary: 4 succeeded, 1 failed, 0 skipped" })
+      )
+    ).toBe("error");
+    expect(
+      classifyProcessingLog(
+        makeLog(20, { message: "Summary: 2 succeeded, 10 failed, 0 skipped" })
+      )
+    ).toBe("error");
+  });
+
+  it("avoids false positives on startup timeout config and document-title keywords", () => {
+    expect(
+      classifyProcessingLog(
+        makeLog(21, {
+          message:
+            "Found 12 documents to generate (parallelism: 5, maxRetries: 2, timeout: 60m)",
+        })
+      )
+    ).toBe("info");
+
+    expect(
+      classifyProcessingLog(
+        makeLog(22, {
+          message:
+            "Starting document generation (3/12): Exception Handling [exception-handling]",
+        })
+      )
+    ).toBe("info");
+
+    expect(
+      classifyProcessingLog(
+        makeLog(23, {
+          message:
+            "Starting document generation (4/12): Retry Strategy [retry-strategy]",
+        })
+      )
+    ).toBe("info");
+
+    expect(
+      classifyProcessingLog(
+        makeLog(24, {
+          message:
+            "Starting document generation (5/12): Error Handling & Failure Recovery [error-handling]",
+        })
+      )
+    ).toBe("info");
+
+    expect(
+      classifyProcessingLog(
+        makeLog(25, {
+          step: 3,
+          stepName: "Translation",
+          message:
+            "Translating document (2/5): Exception Handling [exception-handling] (en -> zh)",
+        })
+      )
+    ).toBe("info");
+
+    // Real untagged timeouts still classify as errors
+    expect(
+      classifyProcessingLog(
+        makeLog(26, { message: "Document generation timed out after 60m" })
+      )
+    ).toBe("error");
+    expect(
+      classifyProcessingLog(
+        makeLog(27, { message: "Upstream request time out while cloning repository" })
+      )
+    ).toBe("error");
+    expect(
+      classifyProcessingLog(
+        makeLog(28, { message: "Agent request timed-out after 30s" })
+      )
+    ).toBe("error");
+  });
+
+  it("keeps normal tool paths/grep patterns as tool while escalating tool failures to error", () => {
+    expect(
+      classifyProcessingLog(
+        makeLog(30, {
+          toolName: "ReadFile",
+          message: "ReadFile: src/error-handling/exception-handler.ts",
+        })
+      )
+    ).toBe("tool");
+
+    expect(
+      classifyProcessingLog(
+        makeLog(31, {
+          toolName: "ReadFile",
+          message: "ReadFile: docs/failure-recovery.md",
+        })
+      )
+    ).toBe("tool");
+
+    expect(
+      classifyProcessingLog(
+        makeLog(32, {
+          toolName: "Grep",
+          message: 'Grep: "ERROR:" in "src/**/*.cs"',
+        })
+      )
+    ).toBe("tool");
+
+    expect(
+      classifyProcessingLog(
+        makeLog(33, {
+          toolName: "ReadFile",
+          message: "[docs/error-handling] ReadFile: src/failed-jobs/handler.ts",
+        })
+      )
+    ).toBe("tool");
+
+    expect(
+      classifyProcessingLog(
+        makeLog(34, {
+          toolName: "ReadFile",
+          message: "[Error] ReadFile failed (src/missing.ts): File not found",
+        })
+      )
+    ).toBe("error");
+
+    expect(
+      classifyProcessingLog(
+        makeLog(35, {
+          toolName: "Grep",
+          message: "[Error] [catalog] Grep failed: Invalid regex",
+        })
+      )
+    ).toBe("error");
+
+    expect(
+      classifyProcessingLog(
+        makeLog(36, {
+          toolName: "ReadFile",
+          message: "ReadFile failed (src/missing.ts): Permission denied",
+        })
+      )
+    ).toBe("error");
+  });
+
+  it("aligns ProcessingStepMap with backend enum values 0..5", () => {
+    expect(ProcessingStepMap).toEqual({
+      0: "Workspace",
+      1: "Catalog",
+      2: "Content",
+      3: "Translation",
+      4: "MindMap",
+      5: "Complete",
+    });
   });
 });
 
@@ -486,5 +735,185 @@ describe("ProcessingLogsPanel", () => {
 
     fireEvent.scroll(scrollContainer);
     expect(autoScrollButton).toHaveAttribute("aria-pressed", "false");
+  });
+
+  it("renders 6-step processing flow accurately for Translation (3), MindMap (4), Failed states, and Complete (5)", async () => {
+    // 1. Translation (3) in progress: Complete (5) must remain pending
+    mockedFetchProcessingLogs.mockResolvedValueOnce(
+      makeResponse(
+        [
+          makeLog(1, {
+            step: 3,
+            stepName: "Translation",
+            message: "Translating document (1/5): Overview [overview] (en -> zh)",
+          }),
+        ],
+        {
+          status: 1,
+          statusName: "Processing",
+          currentStep: 3,
+          currentStepName: "Translation",
+        }
+      )
+    );
+
+    const { unmount } = renderPanel({ repositoryStatus: "Processing" });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("processing-step-3")).toHaveAttribute(
+        "data-step-state",
+        "active"
+      );
+    });
+
+    expect(screen.getByTestId("processing-step-0")).toHaveAttribute("data-step-state", "done");
+    expect(screen.getByTestId("processing-step-1")).toHaveAttribute("data-step-state", "done");
+    expect(screen.getByTestId("processing-step-2")).toHaveAttribute("data-step-state", "done");
+    expect(screen.getByTestId("processing-step-3")).toHaveTextContent("Translate documents");
+    expect(screen.getByTestId("processing-step-3")).toHaveTextContent("In progress");
+    expect(screen.getByTestId("processing-step-4")).toHaveAttribute("data-step-state", "pending");
+    expect(screen.getByTestId("processing-step-5")).toHaveAttribute("data-step-state", "pending");
+    expect(screen.getByTestId("processing-step-5")).toHaveTextContent("Pending");
+    expect(screen.getAllByText("Translation").length).toBeGreaterThanOrEqual(1);
+    unmount();
+
+    // 2. MindMap (4) in progress: Complete (5) must NEVER be Done while MindMap is running
+    mockedFetchProcessingLogs.mockResolvedValueOnce(
+      makeResponse(
+        [
+          makeLog(2, {
+            step: 4,
+            stepName: "MindMap",
+            message: "Starting architecture mind map generation (en)",
+          }),
+        ],
+        {
+          status: 1,
+          statusName: "Processing",
+          currentStep: 4,
+          currentStepName: "MindMap",
+        }
+      )
+    );
+
+    const mindMapRender = renderPanel({ repositoryStatus: "Processing" });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("processing-step-4")).toHaveAttribute(
+        "data-step-state",
+        "active"
+      );
+    });
+
+    expect(screen.getByTestId("processing-step-3")).toHaveAttribute("data-step-state", "done");
+    expect(screen.getByTestId("processing-step-4")).toHaveTextContent("Generate mind map");
+    expect(screen.getByTestId("processing-step-4")).toHaveTextContent("In progress");
+    expect(screen.getByTestId("processing-step-5")).toHaveAttribute("data-step-state", "pending");
+    expect(screen.getByTestId("processing-step-5")).not.toHaveTextContent("Done");
+    expect(screen.getAllByText("Mind Map").length).toBeGreaterThanOrEqual(1);
+    mindMapRender.unmount();
+
+    // 3. MindMap (4) failed: MindMap step must show Failed and Complete remains pending
+    mockedFetchProcessingLogs.mockResolvedValueOnce(
+      makeResponse(
+        [
+          makeLog(3, {
+            step: 4,
+            stepName: "MindMap",
+            message: "[Error] [mindmap] Architecture mind map generation failed",
+          }),
+        ],
+        {
+          status: 3,
+          statusName: "Failed",
+          currentStep: 4,
+          currentStepName: "MindMap",
+        }
+      )
+    );
+
+    const mindMapFailedRender = renderPanel({ repositoryStatus: "Failed" });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("processing-step-4")).toHaveAttribute(
+        "data-step-state",
+        "failed"
+      );
+    });
+
+    expect(screen.getByTestId("processing-step-3")).toHaveAttribute("data-step-state", "done");
+    expect(screen.getByTestId("processing-step-4")).toHaveTextContent("Failed");
+    expect(screen.getByTestId("processing-step-5")).toHaveAttribute("data-step-state", "pending");
+    mindMapFailedRender.unmount();
+
+    // 4. Translation (3) failed: Translation step shows Failed, MindMap & Complete remain pending
+    mockedFetchProcessingLogs.mockResolvedValueOnce(
+      makeResponse(
+        [
+          makeLog(4, {
+            step: 3,
+            stepName: "Translation",
+            message: "[Error] Wiki translation failed (en -> zh)",
+          }),
+        ],
+        {
+          status: 3,
+          statusName: "Failed",
+          currentStep: 3,
+          currentStepName: "Translation",
+        }
+      )
+    );
+
+    const translationFailedRender = renderPanel({ repositoryStatus: "Failed" });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("processing-step-3")).toHaveAttribute(
+        "data-step-state",
+        "failed"
+      );
+    });
+
+    expect(screen.getByTestId("processing-step-2")).toHaveAttribute("data-step-state", "done");
+    expect(screen.getByTestId("processing-step-3")).toHaveTextContent("Failed");
+    expect(screen.getByTestId("processing-step-4")).toHaveAttribute("data-step-state", "pending");
+    expect(screen.getByTestId("processing-step-5")).toHaveAttribute("data-step-state", "pending");
+    translationFailedRender.unmount();
+
+    // 5. Complete (5) completed: all 6 steps are done
+    mockedFetchProcessingLogs.mockResolvedValueOnce(
+      makeResponse(
+        [
+          makeLog(5, {
+            step: 5,
+            stepName: "Complete",
+            message: "Repository processing completed for acme/docs-repo in 2m 10s",
+          }),
+        ],
+        {
+          status: 2,
+          statusName: "Completed",
+          currentStep: 5,
+          currentStepName: "Complete",
+        }
+      )
+    );
+
+    renderPanel({ repositoryStatus: "Completed" });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("processing-step-5")).toHaveAttribute(
+        "data-step-state",
+        "done"
+      );
+    });
+
+    for (let i = 0; i <= 5; i += 1) {
+      expect(screen.getByTestId(`processing-step-${i}`)).toHaveAttribute(
+        "data-step-state",
+        "done"
+      );
+    }
+    expect(screen.getAllByText("Complete").length).toBeGreaterThanOrEqual(1);
   });
 });

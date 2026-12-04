@@ -102,7 +102,13 @@ export interface UpdateVisibilityResponse {
 }
 
 // Processing log types
-export type ProcessingStep = "Workspace" | "Catalog" | "Content" | "Complete";
+export type ProcessingStep =
+  | "Workspace"
+  | "Catalog"
+  | "Content"
+  | "Translation"
+  | "MindMap"
+  | "Complete";
 
 // Mind map status
 export type MindMapStatus = "Pending" | "Processing" | "Completed" | "Failed";
@@ -139,7 +145,9 @@ export const ProcessingStepMap: Record<number, ProcessingStep> = {
   0: "Workspace",
   1: "Catalog",
   2: "Content",
-  3: "Complete",
+  3: "Translation",
+  4: "MindMap",
+  5: "Complete",
 };
 
 export interface ProcessingLogItem {

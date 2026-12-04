@@ -116,6 +116,10 @@ function getStepBadgeClass(stepName: string): string {
       return "border-sky-300/70 bg-sky-100 text-sky-800 dark:border-sky-800 dark:bg-sky-950/60 dark:text-sky-300";
     case "content":
       return "border-indigo-300/70 bg-indigo-100 text-indigo-800 dark:border-indigo-800 dark:bg-indigo-950/60 dark:text-indigo-300";
+    case "translation":
+      return "border-violet-300/70 bg-violet-100 text-violet-800 dark:border-violet-800 dark:bg-violet-950/60 dark:text-violet-300";
+    case "mindmap":
+      return "border-amber-300/70 bg-amber-100 text-amber-800 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-300";
     case "complete":
       return "border-emerald-300/70 bg-emerald-100 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300";
     default:
@@ -617,11 +621,13 @@ export function ProcessingLogsPanel({
   }, [meta]);
 
   const processingFlow = useMemo(() => {
-    const steps = [
-      { index: 0, label: t("admin.repositories.management.steps.prepareWorkspace") },
-      { index: 1, label: t("admin.repositories.management.steps.buildCatalog") },
-      { index: 2, label: t("admin.repositories.management.steps.generateDocs") },
-      { index: 3, label: t("admin.repositories.management.steps.archiveComplete") },
+    const steps: { index: number; key: ProcessingStep; label: string }[] = [
+      { index: 0, key: "Workspace", label: t("admin.repositories.management.steps.prepareWorkspace") },
+      { index: 1, key: "Catalog", label: t("admin.repositories.management.steps.buildCatalog") },
+      { index: 2, key: "Content", label: t("admin.repositories.management.steps.generateDocs") },
+      { index: 3, key: "Translation", label: t("admin.repositories.management.steps.translateDocs") },
+      { index: 4, key: "MindMap", label: t("admin.repositories.management.steps.generateMindMap") },
+      { index: 5, key: "Complete", label: t("admin.repositories.management.steps.archiveComplete") },
     ];
     const currentStep = meta?.currentStep ?? -1;
     const failed = effectiveStatus.toLowerCase() === "failed";
@@ -660,7 +666,14 @@ export function ProcessingLogsPanel({
   const getLocalizedStepName = useCallback(
     (stepName: string) => {
       const key = stepName.toLowerCase();
-      if (key === "workspace" || key === "catalog" || key === "content" || key === "complete") {
+      if (
+        key === "workspace" ||
+        key === "catalog" ||
+        key === "content" ||
+        key === "translation" ||
+        key === "mindmap" ||
+        key === "complete"
+      ) {
         return t(`admin.repositories.management.logViewer.stepNames.${key}`);
       }
       return stepName;
@@ -892,11 +905,13 @@ export function ProcessingLogsPanel({
             <Progress value={logProgress.percent} className="h-2.5" />
           </div>
 
-          {/* 4-step pipeline indicator */}
-          <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
+          {/* 6-step pipeline indicator */}
+          <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
             {processingFlow.map((step) => (
               <div
                 key={step.index}
+                data-testid={`processing-step-${step.index}`}
+                data-step-state={step.state}
                 className={`rounded-md border px-3 py-2 text-xs transition-all ${
                   step.state === "done"
                     ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300"

@@ -155,6 +155,8 @@
         "prepareWorkspace": "Prepare workspace",
         "buildCatalog": "Build catalog",
         "generateDocs": "Generate documents",
+        "translateDocs": "Translate documents",
+        "generateMindMap": "Generate mind map",
         "archiveComplete": "Archive and complete"
       },
       "stepState": {
@@ -212,6 +214,8 @@
           "workspace": "Workspace",
           "catalog": "Catalog",
           "content": "Content",
+          "translation": "Translation",
+          "mindmap": "Mind Map",
           "complete": "Complete"
         }
       },

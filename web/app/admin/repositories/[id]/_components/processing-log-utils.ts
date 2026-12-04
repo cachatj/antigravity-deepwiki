@@ -28,17 +28,21 @@ const EXPLICIT_RETRY_TAG_RE = /\[(?:retry|recreate)\]/i;
 const EXPLICIT_SKIPPED_TAG_RE = /\[(?:skipped|skip)\]/i;
 
 const COMPLETED_MILESTONE_RE =
-  /\b(?:document completed|document generation completed|processing completed|catalog generation completed|mind\s*map(?:\s+generation)?\s+completed|completed successfully|finished successfully)\b/i;
+  /\b(?:document completed|document generation completed|processing completed|catalog (?:structure )?generation completed|translation(?: task)? completed|mind\s*map(?:\s+(?:generation|translation|worker))?\s+completed|incremental(?: wiki)? update completed|completed successfully|finished successfully)\b/i;
 
 const TOOL_ERROR_PHRASE_RE =
-  /\b(?:failed|failure|exception|timed?\s*out|fatal)\b|\berror\s*[:!]/i;
+  /^(?:\[[^\]]+\]\s*)*(?:(?:error|failed|fatal)\s*[:!]|failed\s+to\b|(?:tool(?:\s+call|\s+execution)?|[a-z0-9_.-]+)\s+(?:failed(?=$|\s*(?:[:!(]|with\b|to\b|after\b|due\b|for\b))|timed[\s-]+out\b|threw\s+(?:an?\s+)?exception\b))/i;
 
+const DOC_TITLE_PROGRESS_RE =
+  /^(?:starting document generation|translating document|translated document)\b/i;
 const LEADING_RETRY_RE = /^(?:retrying|retry|recreating|recreate)\b/i;
+const ZERO_ERROR_OR_FAILURE_COUNT_RE =
+  /\b(?:0|no|without)\s+(?:failed|failures?|errors?)\b|\b(?:failed|errors?)\s*:\s*0\b/gi;
+const ZERO_SKIPPED_COUNT_RE =
+  /\b(?:0|no|without)\s+skipped\b|\bskipped\s*:\s*0\b/gi;
 const ERROR_KEYWORD_RE =
-  /\b(?:failed|failure|exception|timed?\s*out|fatal|unhandled)\b/i;
+  /\b(?:failed|failure|exception|timed?[\s-]+out|fatal|unhandled)\b/i;
 const STANDALONE_ERROR_WORD_RE = /(?:^|[\s([:])error(?:s)?(?=$|[\s.,:;!?\])])/;
-const NO_ERRORS_RE = /\b(?:0|no|without)\s+errors?\b/i;
-const STARTING_DOC_RE = /^starting document generation\b/i;
 const RETRY_KEYWORD_RE =
   /\b(?:recreat\w*|retr(?:y|ying|ied|ies)|regenerat\w*|backoff)\b/i;
 const SKIPPED_WORD_RE = /(?:^|[\s([:])skipped(?=$|[\s.,:;!?\])])/;
@@ -61,38 +65,44 @@ export function isActiveProcessingStatus(status?: string | null): boolean {
 export function classifyProcessingLog(log: ProcessingLogItem): ProcessingLogKind {
   const message = log.message ?? "";
   const trimmed = message.trim();
-  const lower = message.toLowerCase();
 
   // 1. Explicit bracket tags always win
   if (EXPLICIT_ERROR_TAG_RE.test(message)) return "error";
   if (EXPLICIT_RETRY_TAG_RE.test(message)) return "retry";
   if (EXPLICIT_SKIPPED_TAG_RE.test(message)) return "skipped";
 
-  // 2. Tool calls: only escalate on clear failure phrasing, otherwise keep as tool
+  // 2. Tool calls: only escalate on clear untagged tool failure phrasing;
+  // normal file paths and grep patterns stay classified as "tool"
   if (log.toolName) {
-    if (TOOL_ERROR_PHRASE_RE.test(message)) return "error";
+    if (TOOL_ERROR_PHRASE_RE.test(trimmed)) return "error";
     return "tool";
   }
 
   // 3. Explicit completion milestones
   if (COMPLETED_MILESTONE_RE.test(message)) return "completed";
 
-  // 4. Natural-language retry/error/skipped fallbacks
+  // 4. Document-title progress lines must not misclassify when titles include
+  // words such as "Exception Handling" or "Retry Strategy"
+  if (DOC_TITLE_PROGRESS_RE.test(trimmed)) return "info";
+
+  // 5. Natural-language retry/error/skipped fallbacks
   if (LEADING_RETRY_RE.test(trimmed)) return "retry";
 
-  if (ERROR_KEYWORD_RE.test(message)) return "error";
+  const withoutZeroErrors = message.replace(ZERO_ERROR_OR_FAILURE_COUNT_RE, "");
+  const lowerWithoutZeroErrors = withoutZeroErrors.toLowerCase();
 
-  if (
-    STANDALONE_ERROR_WORD_RE.test(lower) &&
-    !NO_ERRORS_RE.test(message) &&
-    !STARTING_DOC_RE.test(trimmed)
-  ) {
+  if (ERROR_KEYWORD_RE.test(withoutZeroErrors)) return "error";
+
+  if (STANDALONE_ERROR_WORD_RE.test(lowerWithoutZeroErrors)) {
     return "error";
   }
 
   if (RETRY_KEYWORD_RE.test(message)) return "retry";
 
-  if (SKIPPED_WORD_RE.test(lower)) return "skipped";
+  const lowerWithoutZeroSkipped = message
+    .replace(ZERO_SKIPPED_COUNT_RE, "")
+    .toLowerCase();
+  if (SKIPPED_WORD_RE.test(lowerWithoutZeroSkipped)) return "skipped";
 
   return "info";
 }
