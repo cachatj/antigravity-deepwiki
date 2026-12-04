@@ -36,7 +36,7 @@ export default function BookmarksPage() {
     } finally {
       setIsLoading(false);
     }
-  }, [user?.id, page]);
+  }, [user?.id, page, t]);
 
   useEffect(() => {
     if (!authLoading && isAuthenticated) {

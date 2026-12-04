@@ -223,7 +223,10 @@ export default function AdminMcpProvidersPage() {
                     <div className="flex items-start justify-between">
                       <div className="flex items-center gap-2">
                         {provider.iconUrl ? (
-                          <img src={provider.iconUrl} alt="" className="h-6 w-6 rounded" />
+                          <>
+                            {/* eslint-disable-next-line @next/next/no-img-element -- arbitrary external provider icon URL */}
+                            <img src={provider.iconUrl} alt="" className="h-6 w-6 rounded" />
+                          </>
                         ) : (
                           <Globe className="h-5 w-5 text-muted-foreground" />
                         )}

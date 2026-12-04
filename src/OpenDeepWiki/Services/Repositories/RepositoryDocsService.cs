@@ -149,7 +149,31 @@ public class RepositoryDocsService(
 
         // Repository processing complete, get document catalog
         var branchEntity = await GetBranchAsync(repository.Id, branch);
+        if (branchEntity is null)
+        {
+            return new RepositoryTreeResponse
+            {
+                Owner = repository.OrgName,
+                Repo = repository.RepoName,
+                Exists = true,
+                Status = repository.Status,
+                Nodes = []
+            };
+        }
+
         var language = await GetLanguageAsync(branchEntity.Id, lang);
+        if (language is null)
+        {
+            return new RepositoryTreeResponse
+            {
+                Owner = repository.OrgName,
+                Repo = repository.RepoName,
+                Exists = true,
+                Status = repository.Status,
+                CurrentBranch = branchEntity.BranchName,
+                Nodes = []
+            };
+        }
 
         var catalogs = await context.DocCatalogs
             .AsNoTracking()
@@ -352,12 +376,12 @@ public class RepositoryDocsService(
                ?? languages.OrderBy(item => item.CreatedAt).First();
     }
 
-    private async Task<RepositoryBranch> GetDefaultBranchAsync(string repositoryId)
+    private async Task<RepositoryBranch?> GetDefaultBranchAsync(string repositoryId)
     {
         return await GetBranchAsync(repositoryId, null);
     }
 
-    private async Task<BranchLanguage> GetDefaultLanguageAsync(string branchId)
+    private async Task<BranchLanguage?> GetDefaultLanguageAsync(string branchId)
     {
         return await GetLanguageAsync(branchId, null);
     }

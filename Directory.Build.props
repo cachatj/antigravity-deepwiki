@@ -5,11 +5,11 @@
     <!-- <RestoreLockedMode Condition="$(ContinuousIntegrationBuild) == 'true'">true</RestoreLockedMode> -->
     
     <!-- 忽略预发行版本警告 -->
-    <NoWarn>$(NoWarn);NU1604;NU1903</NoWarn>
+    <NoWarn>$(NoWarn);NU1604</NoWarn>
     
     <!-- 包验证配置 -->
     <TreatWarningsAsErrors>false</TreatWarningsAsErrors>
-    <WarningsNotAsErrors>NU1604;NU1903</WarningsNotAsErrors>
+    <WarningsNotAsErrors>NU1604</WarningsNotAsErrors>
   </PropertyGroup>
   
 

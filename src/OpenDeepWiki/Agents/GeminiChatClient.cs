@@ -8,6 +8,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using Google.GenAI;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace OpenDeepWiki.Agents;
 
@@ -34,12 +36,14 @@ public sealed class GeminiChatClient : IChatClient
     private readonly Google.GenAI.Client _client;
     private readonly string _model;
     private readonly ChatClientMetadata _metadata;
+    private readonly ILogger<GeminiChatClient> _logger;
 
-    public GeminiChatClient(Google.GenAI.Client client, string model)
+    public GeminiChatClient(Google.GenAI.Client client, string model, ILogger<GeminiChatClient>? logger = null)
     {
         _client = client ?? throw new ArgumentNullException(nameof(client));
         _model = model ?? throw new ArgumentNullException(nameof(model));
         _metadata = new ChatClientMetadata("Google.GenAI", new Uri("https://generativelanguage.googleapis.com"));
+        _logger = logger ?? NullLogger<GeminiChatClient>.Instance;
     }
 
     public void Dispose()
@@ -115,7 +119,9 @@ public sealed class GeminiChatClient : IChatClient
         }
 
         // One line per model turn so silent/empty turns are visible in the container logs.
-        Console.WriteLine($"[GeminiChatClient] Turn complete. Model: {_model}, TextChars: {textChars}, FunctionCalls: [{string.Join(", ", functionCalls)}], FinishReason: {finishReason ?? "n/a"}");
+        _logger.LogDebug(
+            "Gemini turn complete. Model: {Model}, TextChars: {TextChars}, FunctionCalls: [{FunctionCalls}], FinishReason: {FinishReason}",
+            _model, textChars, string.Join(", ", functionCalls), finishReason ?? "n/a");
     }
 
     /// <summary>
@@ -127,14 +133,18 @@ public sealed class GeminiChatClient : IChatClient
         var block = chunk.PromptFeedback?.BlockReason;
         if (block != null)
         {
-            Console.WriteLine($"[GeminiChatClient] Prompt blocked. Model: {_model}, Reason: {block}, Message: {chunk.PromptFeedback?.BlockReasonMessage}");
+            _logger.LogWarning(
+                "Gemini prompt blocked. Model: {Model}, Reason: {Reason}, Message: {Message}",
+                _model, block, chunk.PromptFeedback?.BlockReasonMessage);
         }
 
         var candidate = chunk.Candidates?.FirstOrDefault();
         var finish = candidate?.FinishReason?.ToString();
         if (!string.IsNullOrEmpty(finish) && !string.Equals(finish, "Stop", StringComparison.OrdinalIgnoreCase))
         {
-            Console.WriteLine($"[GeminiChatClient] Abnormal finish. Model: {_model}, FinishReason: {finish}, FinishMessage: {candidate?.FinishMessage}");
+            _logger.LogWarning(
+                "Gemini abnormal finish. Model: {Model}, FinishReason: {FinishReason}, FinishMessage: {FinishMessage}",
+                _model, finish, candidate?.FinishMessage);
         }
     }
 
@@ -225,11 +235,9 @@ public sealed class GeminiChatClient : IChatClient
         {
             if (message.Role == ChatRole.System)
             {
-                if (req.Config.SystemInstruction == null)
-                {
-                    req.Config.SystemInstruction = new Google.GenAI.Types.Content { Parts = new List<Google.GenAI.Types.Part>() };
-                }
-                req.Config.SystemInstruction.Parts.Add(new Google.GenAI.Types.Part { Text = message.Text });
+                req.Config.SystemInstruction ??= new Google.GenAI.Types.Content { Parts = new List<Google.GenAI.Types.Part>() };
+                var parts = req.Config.SystemInstruction.Parts ??= new List<Google.GenAI.Types.Part>();
+                parts.Add(new Google.GenAI.Types.Part { Text = message.Text });
                 continue;
             }
 
@@ -327,7 +335,7 @@ public sealed class GeminiChatClient : IChatClient
                     }
                     catch (Exception ex)
                     {
-                        Console.WriteLine($"[GeminiChatClient] Failed to deserialize schema for tool {tool.Name}: {ex.Message}");
+                        _logger.LogWarning(ex, "Failed to deserialize schema for tool {ToolName}", tool.Name);
                     }
 
                     functionDeclarations.Add(declaration);

@@ -106,7 +106,7 @@ public class RepositoryService(IContext context, IGitPlatformService gitPlatform
                 .ToListAsync();
 
             var staleTokenUsages = await context.TokenUsages
-                .Where(t => tombstoneIds.Contains(t.RepositoryId))
+                .Where(t => t.RepositoryId != null && tombstoneIds.Contains(t.RepositoryId))
                 .ToListAsync();
 
             context.DocCatalogs.RemoveRange(staleCatalogs);

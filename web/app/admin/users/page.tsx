@@ -100,7 +100,7 @@ export default function AdminUsersPage() {
     } finally {
       setLoading(false);
     }
-  }, [page, search, roleFilter]);
+  }, [page, search, roleFilter, t]);
 
   useEffect(() => {
     fetchData();

@@ -1,4 +1,5 @@
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using OpenAI;
 using OpenAI.Chat;
@@ -47,7 +48,7 @@ namespace OpenDeepWiki.Agents
         public string? Name { get; set; }
     }
 
-    public class AgentFactory(IOptions<AiRequestOptions> options)
+    public class AgentFactory(IOptions<AiRequestOptions> options, ILoggerFactory? loggerFactory = null)
     {
         public const string DefaultOpenAiEndpoint = "https://api.openai.com/v1";
         public const string DefaultOpenAiModel = "gpt-4o";
@@ -60,13 +61,14 @@ namespace OpenDeepWiki.Agents
         public const string DefaultGeminiModel = "gemini-4-neon";
 
         private readonly AiRequestOptions? _options = options?.Value;
+        private readonly ILoggerFactory? _loggerFactory = loggerFactory;
 
         /// <summary>
         /// Creates an HttpClient with logging/interception capabilities.
         /// </summary>
-        private static HttpClient CreateHttpClient()
+        private static HttpClient CreateHttpClient(ILoggerFactory? loggerFactory = null)
         {
-            var handler = new LoggingHttpHandler();
+            var handler = new LoggingHttpHandler(loggerFactory?.CreateLogger<LoggingHttpHandler>());
             return new HttpClient(handler)
             {
                 Timeout = TimeSpan.FromSeconds(300)
@@ -115,17 +117,18 @@ namespace OpenDeepWiki.Agents
 
         public static IChatClient CreateChatClientInternal(
             string model,
-            AiRequestOptions options)
+            AiRequestOptions options,
+            ILoggerFactory? loggerFactory = null)
         {
             var option = ResolveOptions(options, true);
-            var httpClient = CreateHttpClient();
+            var httpClient = CreateHttpClient(loggerFactory);
             var requestType = option.RequestType ?? AiRequestType.OpenAI;
 
             if (requestType == AiRequestType.Gemini)
             {
                 var modelToUse = ResolveModel(model, AiRequestType.Gemini);
                 var geminiClient = new Google.GenAI.Client(apiKey: option.ApiKey ?? string.Empty);
-                return new GeminiChatClient(geminiClient, modelToUse);
+                return new GeminiChatClient(geminiClient, modelToUse, loggerFactory?.CreateLogger<GeminiChatClient>());
             }
 
             if (requestType == AiRequestType.LMStudio)
@@ -302,7 +305,7 @@ namespace OpenDeepWiki.Agents
             runOptions.ChatOptions ??= new ChatOptions();
             runOptions.ChatOptions.Tools = tools;
             runOptions.ChatOptions.ToolMode = ChatToolMode.Auto;
-            var client = CreateChatClientInternal(model, option);
+            var client = CreateChatClientInternal(model, option, _loggerFactory);
 
             return (client, tools);
         }
@@ -320,7 +323,7 @@ namespace OpenDeepWiki.Agents
             AiRequestOptions? requestOptions = null)
         {
             var option = ResolveOptions(requestOptions ?? _options, true);
-            return CreateChatClientInternal(model, option);
+            return CreateChatClientInternal(model, option, _loggerFactory);
         }
     }
 }

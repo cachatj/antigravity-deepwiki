@@ -30,7 +30,6 @@ interface RepositoryProcessingStatusProps {
   owner: string;
   repo: string;
   status: RepositoryStatus;
-  onRefresh?: () => void;
 }
 
 const statusConfig = {
@@ -78,7 +77,6 @@ export function RepositoryProcessingStatus({
   owner,
   repo,
   status: initialStatus,
-  onRefresh,
 }: RepositoryProcessingStatusProps) {
   const t = useTranslations();
   const [status, setStatus] = useState<RepositoryStatus>(initialStatus);
@@ -370,7 +368,6 @@ export function RepositoryProcessingStatus({
                   const StepIcon = step.icon;
                   const isActive = index === currentStepIndex;
                   const isCompleted = index < currentStepIndex;
-                  const isPending = index > currentStepIndex;
 
                   return (
                     <div

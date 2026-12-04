@@ -346,6 +346,7 @@ export function ChatMessageItem({ message }: ChatMessageProps) {
         {message.images && message.images.length > 0 && (
           <div className="mb-2 flex flex-wrap gap-2">
             {message.images.map((img, index) => (
+              // eslint-disable-next-line @next/next/no-img-element -- renders inline base64 data URLs
               <img
                 key={index}
                 src={img.startsWith("data:") ? img : `data:image/png;base64,${img}`}

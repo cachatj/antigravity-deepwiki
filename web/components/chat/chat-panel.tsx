@@ -376,7 +376,7 @@ export function ChatPanel({
     }
 
     loadConfig()
-  }, [isOpen])
+  }, [isOpen, t])
 
   // Abort the request and clear timers on unmount
   React.useEffect(() => {
@@ -1207,6 +1207,7 @@ export function ChatPanel({
                 <div className="flex flex-wrap gap-2">
                   {images.map((img, index) => (
                     <div key={index} className="relative">
+                      {/* eslint-disable-next-line @next/next/no-img-element -- previews user-selected base64 data URLs */}
                       <img
                         src={img}
                         alt={t("image.preview", { index: index + 1 })}

@@ -42,7 +42,7 @@ import {
   FolderOpen,
   FileCode,
   FileText,
-  Image,
+  Image as ImageIcon,
   Package,
   ExternalLink,
 } from "lucide-react";
@@ -260,7 +260,7 @@ export default function AdminSkillsPage() {
                 )}
                 {config.hasAssets && (
                   <span className="inline-flex items-center gap-1 text-xs bg-orange-100 dark:bg-orange-900 text-orange-700 dark:text-orange-300 px-2 py-0.5 rounded">
-                    <Image className="h-3 w-3" /> assets
+                    <ImageIcon className="h-3 w-3" /> assets
                   </span>
                 )}
               </div>
@@ -380,7 +380,7 @@ export default function AdminSkillsPage() {
               {selectedDetail.assets.length > 0 && (
                 <div>
                   <h4 className="font-medium mb-2 flex items-center gap-2">
-                    <Image className="h-4 w-4" /> Assets ({selectedDetail.assets.length})
+                    <ImageIcon className="h-4 w-4" /> Assets ({selectedDetail.assets.length})
                   </h4>
                   <div className="space-y-1">
                     {selectedDetail.assets.map((file) => (

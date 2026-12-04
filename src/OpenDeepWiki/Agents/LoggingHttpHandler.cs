@@ -1,4 +1,6 @@
 using System.Net;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace OpenDeepWiki.Agents;
 
@@ -6,13 +8,17 @@ namespace OpenDeepWiki.Agents;
 /// Custom HTTP message handler for intercepting and logging request/response status.
 /// Supports automatic retry for 502/429 errors.
 /// </summary>
-public class LoggingHttpHandler(HttpMessageHandler innerHandler) : DelegatingHandler(innerHandler)
+public class LoggingHttpHandler(
+    HttpMessageHandler innerHandler,
+    ILogger<LoggingHttpHandler>? logger = null) : DelegatingHandler(innerHandler)
 {
     private const int MaxRetryAttempts = 3;
     private static readonly TimeSpan DefaultRetryDelay = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan MaxRetryDelay = TimeSpan.FromSeconds(60);
+    private readonly ILogger<LoggingHttpHandler> _logger = logger ?? NullLogger<LoggingHttpHandler>.Instance;
 
-    public LoggingHttpHandler() : this(new HttpClientHandler())
+    public LoggingHttpHandler(ILogger<LoggingHttpHandler>? logger = null)
+        : this(new HttpClientHandler(), logger)
     {
     }
 
@@ -23,7 +29,7 @@ public class LoggingHttpHandler(HttpMessageHandler innerHandler) : DelegatingHan
         var requestId = Guid.NewGuid().ToString("N")[..8];
         var startTime = DateTime.UtcNow;
 
-        Console.WriteLine($"[{requestId}] >>> Request started: {request.Method} {request.RequestUri}");
+        _logger.LogDebug("[{RequestId}] >>> Request started: {Method} {RequestUri}", requestId, request.Method, request.RequestUri);
 
         var attempt = 0;
         HttpResponseMessage? response = null;
@@ -43,8 +49,9 @@ public class LoggingHttpHandler(HttpMessageHandler innerHandler) : DelegatingHan
                 if (ShouldRetry(response.StatusCode) && attempt < MaxRetryAttempts)
                 {
                     var retryDelay = GetRetryDelay(response, attempt);
-                    Console.WriteLine(
-                        $"[{requestId}] !!! Received {(int)response.StatusCode} response, retrying (attempt {attempt + 1}) in {retryDelay.TotalSeconds:F0}s...");
+                    _logger.LogWarning(
+                        "[{RequestId}] Received {StatusCode} response, retrying (attempt {Attempt}) in {RetryDelaySeconds:F0}s",
+                        requestId, (int)response.StatusCode, attempt + 1, retryDelay.TotalSeconds);
 
                     response.Dispose();
                     await Task.Delay(retryDelay, cancellationToken);
@@ -56,15 +63,20 @@ public class LoggingHttpHandler(HttpMessageHandler innerHandler) : DelegatingHan
             catch (Exception ex) when (attempt < MaxRetryAttempts && IsTransientException(ex))
             {
                 var retryDelay = GetExponentialDelay(attempt);
-                Console.WriteLine(
-                    $"[{requestId}] !!! Request exception: {ex.Message}, retrying (attempt {attempt + 1}) in {retryDelay.TotalSeconds:F0}s...");
+                _logger.LogWarning(
+                    ex,
+                    "[{RequestId}] Transient request exception, retrying (attempt {Attempt}) in {RetryDelaySeconds:F0}s",
+                    requestId, attempt + 1, retryDelay.TotalSeconds);
 
                 await Task.Delay(retryDelay, cancellationToken);
             }
             catch (Exception ex)
             {
                 var elapsed = DateTime.UtcNow - startTime;
-                Console.WriteLine($"[{requestId}] !!! Request exception: {ex.Message} | elapsed: {elapsed.TotalMilliseconds:F0}ms");
+                _logger.LogError(
+                    ex,
+                    "[{RequestId}] Request exception after {ElapsedMs:F0}ms",
+                    requestId, elapsed.TotalMilliseconds);
                 throw;
             }
         }
@@ -73,13 +85,16 @@ public class LoggingHttpHandler(HttpMessageHandler innerHandler) : DelegatingHan
 
         if (response != null)
         {
-            Console.WriteLine(
-                $"[{requestId}] <<< Response complete: {(int)response.StatusCode} {response.StatusCode} | elapsed: {totalElapsed.TotalMilliseconds:F0}ms | attempts: {attempt}");
+            _logger.LogDebug(
+                "[{RequestId}] <<< Response complete: {StatusCode} {StatusReason} | elapsed: {ElapsedMs:F0}ms | attempts: {Attempts}",
+                requestId, (int)response.StatusCode, response.StatusCode, totalElapsed.TotalMilliseconds, attempt);
 
             if (!response.IsSuccessStatusCode)
             {
                 var content = await response.Content.ReadAsStringAsync(cancellationToken);
-                Console.WriteLine($"[{requestId}] !!! Error response: {content[..Math.Min(500, content.Length)]}");
+                _logger.LogWarning(
+                    "[{RequestId}] Error response: {ErrorPreview}",
+                    requestId, content[..Math.Min(500, content.Length)]);
             }
         }
 
