@@ -258,7 +258,7 @@ export default function AdminDepartmentsPage() {
       ]);
       setDeptUsers(users);
       setDeptRepos(repos);
-    } catch (error) {
+    } catch {
       toast.error(t('admin.toast.fetchDeptDetailFailed'));
     } finally {
       setDetailLoading(false);
@@ -344,7 +344,7 @@ export default function AdminDepartmentsPage() {
       const result = await getUsers(page, pageSize, keyword);
       setUserSearchResults(result.items.map(u => ({ id: u.id, name: u.name, email: u.email })));
       setUserTotal(result.total);
-    } catch (error) {
+    } catch {
       toast.error(t('admin.toast.searchUserFailed'));
     } finally {
       setUserLoading(false);
@@ -389,7 +389,7 @@ export default function AdminDepartmentsPage() {
       await removeUserFromDepartment(selectedDept.id, userId);
       toast.success(t('admin.toast.removeSuccess'));
       fetchDeptDetail(selectedDept);
-    } catch (error) {
+    } catch {
       toast.error(t('admin.toast.removeFailed'));
     }
   };
@@ -401,7 +401,7 @@ export default function AdminDepartmentsPage() {
       const result = await getRepositories(page, pageSize, keyword);
       setRepoSearchResults(result.items.map(r => ({ id: r.id, name: r.repoName, orgName: r.orgName })));
       setRepoTotal(result.total);
-    } catch (error) {
+    } catch {
       toast.error(t('admin.toast.searchRepoFailed'));
     } finally {
       setRepoLoading(false);
@@ -446,7 +446,7 @@ export default function AdminDepartmentsPage() {
       await removeRepositoryFromDepartment(selectedDept.id, repositoryId);
       toast.success(t('admin.toast.removeSuccess'));
       fetchDeptDetail(selectedDept);
-    } catch (error) {
+    } catch {
       toast.error(t('admin.toast.removeFailed'));
     }
   };

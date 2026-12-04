@@ -117,7 +117,7 @@ export default function AdminMcpsPage() {
       }
       setShowDialog(false);
       fetchData();
-    } catch (error) {
+    } catch {
       toast.error(editingConfig ? t('admin.toast.updateFailed') : t('admin.toast.createFailed'));
     }
   };
@@ -129,7 +129,7 @@ export default function AdminMcpsPage() {
       toast.success(t('admin.toast.deleteSuccess'));
       setDeleteId(null);
       fetchData();
-    } catch (error) {
+    } catch {
       toast.error(t('admin.toast.deleteFailed'));
     }
   };
@@ -139,7 +139,7 @@ export default function AdminMcpsPage() {
       await updateMcpConfig(config.id, { isActive: !config.isActive });
       toast.success(config.isActive ? t('admin.mcps.disabled') : t('admin.mcps.enabled'));
       fetchData();
-    } catch (error) {
+    } catch {
       toast.error(t('admin.toast.operationFailed'));
     }
   };

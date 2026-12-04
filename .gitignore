@@ -64,3 +64,4 @@ deepwiki.tar.gz
 # Machine-local tool state (leaked from container HOME mounts)
 /Library/
 /.local/
+reaper-analysis

@@ -221,7 +221,7 @@ export default function AdminChatProvidersPage() {
       });
       setFieldValues(nextFieldValues);
       setShowDialog(true);
-    } catch (error) {
+    } catch {
       toast.error(t("admin.toast.fetchDetailFailed"));
     }
   };
@@ -259,7 +259,7 @@ export default function AdminChatProvidersPage() {
       toast.success(t("admin.toast.configSaveSuccess"));
       setShowDialog(false);
       fetchData();
-    } catch (error) {
+    } catch {
       toast.error(t("admin.toast.configSaveFailed"));
     } finally {
       setSaving(false);
@@ -273,7 +273,7 @@ export default function AdminChatProvidersPage() {
       toast.success(t("admin.toast.deleteSuccess"));
       setDeletePlatform(null);
       fetchData();
-    } catch (error) {
+    } catch {
       toast.error(t("admin.toast.deleteFailed"));
     }
   };
@@ -288,7 +288,7 @@ export default function AdminChatProvidersPage() {
         toast.success(t("admin.chatProviders.enabled"));
       }
       fetchData();
-    } catch (error) {
+    } catch {
       toast.error(t("admin.toast.operationFailed"));
     }
   };
@@ -297,7 +297,7 @@ export default function AdminChatProvidersPage() {
     try {
       await reloadChatProviderConfig(config.platform);
       toast.success(t("admin.toast.refreshSuccess"));
-    } catch (error) {
+    } catch {
       toast.error(t("admin.toast.refreshFailed"));
     }
   };

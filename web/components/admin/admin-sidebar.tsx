@@ -6,7 +6,6 @@ import { usePathname } from "next/navigation";
 import {
   LayoutDashboard,
   GitBranch,
-  Settings,
   Shield,
   Users,
   Cog,
