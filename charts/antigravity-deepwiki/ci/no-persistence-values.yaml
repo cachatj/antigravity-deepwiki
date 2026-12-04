@@ -1,7 +1,0 @@
-# Ephemeral storage CI smoke test configuration.
-persistence:
-  enabled: false
-
-secret:
-  values:
-    JWT_SECRET_KEY: ci-test-jwt-secret-key-not-for-production

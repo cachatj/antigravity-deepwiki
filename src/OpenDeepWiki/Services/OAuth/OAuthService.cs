@@ -163,7 +163,7 @@ public class OAuthService : IOAuthService
                 uo.OAuthUserId == oauthUserInfo.Id &&
                 !uo.IsDeleted);
 
-        User user;
+        User? user;
 
         if (userOAuth != null && userOAuth.User != null)
         {

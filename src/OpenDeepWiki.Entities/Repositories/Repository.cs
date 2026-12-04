@@ -8,9 +8,13 @@ namespace OpenDeepWiki.Entities;
 /// </summary>
 public enum RepositoryStatus
 {
+    /// <summary>Repository is queued and waiting to be processed.</summary>
     Pending = 0,
+    /// <summary>Repository analysis and documentation generation are in progress.</summary>
     Processing = 1,
+    /// <summary>Repository documentation generation has completed.</summary>
     Completed = 2,
+    /// <summary>Repository processing failed.</summary>
     Failed = 3
 }
 

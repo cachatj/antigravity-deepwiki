@@ -14,8 +14,6 @@ import {
 import type { RepoBranchesResponse } from "@/types/repository";
 
 interface BranchLanguageSelectorProps {
-  owner: string;
-  repo: string;
   branches: RepoBranchesResponse;
   currentBranch: string;
   currentLanguage: string;
@@ -32,8 +30,6 @@ const languageNames: Record<string, string> = {
 };
 
 export function BranchLanguageSelector({
-  owner,
-  repo,
   branches,
   currentBranch,
   currentLanguage,

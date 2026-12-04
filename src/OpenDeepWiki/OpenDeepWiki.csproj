@@ -36,7 +36,6 @@
         <PackageReference Include="Serilog.Enrichers.Environment" />
         <PackageReference Include="Serilog.Enrichers.Thread" />
         <PackageReference Include="Serilog.Enrichers.Process" />
-        <PackageReference Include="Serilog.Expressions" />
         <PackageReference Include="YamlDotNet" />
         <PackageReference Include="ModelContextProtocol.AspNetCore" />
     </ItemGroup>
@@ -55,7 +54,7 @@
         <Link>.dockerignore</Link>
       </Content>
       <Content Include="skills\**\*" CopyToOutputDirectory="PreserveNewest" />
-      <Content Include="prompts\**\*" CopyToOutputDirectory="PreserveNewest" />
+      <Content Include="prompts\**\*" Exclude="prompts\archived-prompts\**" CopyToOutputDirectory="PreserveNewest" />
       <Content Include="ExportAssets\**\*" CopyToOutputDirectory="PreserveNewest" />
     </ItemGroup>
 

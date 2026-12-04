@@ -4,7 +4,6 @@ using Microsoft.Extensions.Options;
 using Microsoft.IdentityModel.Tokens;
 using OpenDeepWiki.Agents;
 using OpenDeepWiki.Cache.DependencyInjection;
-using OpenDeepWiki.Chat;
 using OpenDeepWiki.MCP;
 using OpenDeepWiki.Endpoints;
 using OpenDeepWiki.Endpoints.Admin;
@@ -14,13 +13,11 @@ using OpenDeepWiki.Services.Auth;
 using OpenDeepWiki.Services.Chat;
 using OpenDeepWiki.Services.Codemap;
 using OpenDeepWiki.Services.MindMap;
-using OpenDeepWiki.Services.Notifications;
 using OpenDeepWiki.Services.OAuth;
 using OpenDeepWiki.Services.Organizations;
 using OpenDeepWiki.Services.Prompts;
 using OpenDeepWiki.Services.Recommendation;
 using OpenDeepWiki.Services.Repositories;
-using OpenDeepWiki.Services.Translation;
 using OpenDeepWiki.Services.Mcp;
 using OpenDeepWiki.Services.UserProfile;
 using OpenDeepWiki.Services.Wiki;
@@ -235,31 +232,6 @@ try
                 options.ContentRequestType = contentParsed;
             }
 
-            // Translation config (optional; falls back to Content config if not set)
-            var translationModel = builder.Configuration["WIKI_TRANSLATION_MODEL"];
-            if (!string.IsNullOrWhiteSpace(translationModel))
-            {
-                options.TranslationModel = translationModel;
-            }
-
-            var translationEndpoint = builder.Configuration["WIKI_TRANSLATION_ENDPOINT"];
-            if (!string.IsNullOrWhiteSpace(translationEndpoint))
-            {
-                options.TranslationEndpoint = translationEndpoint;
-            }
-
-            var translationApiKey = builder.Configuration["WIKI_TRANSLATION_API_KEY"];
-            if (!string.IsNullOrWhiteSpace(translationApiKey))
-            {
-                options.TranslationApiKey = translationApiKey;
-            }
-
-            var translationRequestType = builder.Configuration["WIKI_TRANSLATION_REQUEST_TYPE"];
-            if (Enum.TryParse<AiRequestType>(translationRequestType, true, out var translationParsed))
-            {
-                options.TranslationRequestType = translationParsed;
-            }
-
             // Multi-language config
             var languages = builder.Configuration["WIKI_LANGUAGES"];
             if (!string.IsNullOrWhiteSpace(languages))
@@ -325,8 +297,6 @@ try
     // Register user profile service
     builder.Services.AddScoped<IUserProfileService, UserProfileService>();
 
-    // Register translation service
-    builder.Services.AddScoped<ITranslationService, TranslationService>();
     builder.Services.AddScoped<WikiHtmlExportService>();
 
     // Register Codemap & CodeViewer services
@@ -334,7 +304,6 @@ try
     builder.Services.AddScoped<ICodemapService, CodemapService>();
 
     builder.Services.AddHostedService<RepositoryProcessingWorker>();
-    builder.Services.AddHostedService<TranslationWorker>();
     builder.Services.AddHostedService<MindMapWorker>();
 
     // Configure incremental update options
@@ -346,17 +315,9 @@ try
     // Requirements: 2.1 - Incremental update service interface
     builder.Services.AddScoped<IIncrementalUpdateService, IncrementalUpdateService>();
 
-    // Register subscriber notification service (null implementation)
-    // Requirements: 4.1 - Subscriber notification service interface
-    builder.Services.AddScoped<ISubscriberNotificationService, NullSubscriberNotificationService>();
-
     // Register incremental update background worker
     // Requirements: 1.1 - Standalone incremental update background worker
     builder.Services.AddHostedService<IncrementalUpdateWorker>();
-
-    // Register Chat system services
-    // Requirements: 2.2, 2.4 - Auto-discover and load providers via DI
-    builder.Services.AddChatServices(builder.Configuration);
 
     // Register chat assistant services
     // Requirements: 2.4, 3.1, 9.1 - Chat assistant API services
@@ -365,21 +326,9 @@ try
     builder.Services.AddScoped<IChatAssistantService, ChatAssistantService>();
     builder.Services.AddScoped<IChatShareService, ChatShareService>();
 
-    // Register user app management services
-    // Requirements: 12.2, 12.6, 12.7 - User app CRUD and key management
-    builder.Services.AddScoped<IChatAppService, ChatAppService>();
-
-    // Register app statistics service
-    // Requirements: 15.1, 15.2, 15.3, 15.4, 15.5, 15.7 - Statistics recording and querying
-    builder.Services.AddScoped<IAppStatisticsService, AppStatisticsService>();
-
     // Register chat log service
     // Requirements: 16.1, 16.2, 16.3, 16.4, 16.5 - Chat log recording and querying
     builder.Services.AddScoped<IChatLogService, ChatLogService>();
-
-    // Register embed service
-    // Requirements: 13.5, 13.6, 14.2, 14.7, 17.1, 17.2, 17.4 - Embed script validation and chat
-    builder.Services.AddScoped<IEmbedService, EmbedService>();
 
     // Register MCP provider management service
     builder.Services.AddScoped<IAdminMcpProviderService, AdminMcpProviderService>();
@@ -454,8 +403,6 @@ try
     app.MapAdminEndpoints();
     app.MapOrganizationEndpoints();
     app.MapChatAssistantEndpoints();
-    app.MapChatAppEndpoints();
-    app.MapEmbedEndpoints();
 
     app.MapSystemEndpoints();
     app.MapIncrementalUpdateEndpoints();

@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Microsoft.Extensions.AI;
@@ -74,6 +74,9 @@ public class AgentRunOptions
 /// </summary>
 public static class AgentRunner
 {
+    private static readonly Serilog.ILogger Logger =
+        Serilog.Log.ForContext("SourceContext", typeof(AgentRunner).FullName!);
+
     /// <summary>
     /// Runs a streaming agent loop: sends messages to the model, detects
     /// FunctionCallContent in the response, invokes the matching AIFunction,
@@ -109,14 +112,14 @@ public static class AgentRunner
                 var reminder = options?.BudgetExhaustedReminder;
                 if (reminder is null || wrapUpTurnUsed)
                 {
-                    Console.WriteLine($"[AgentRunner] Stopping: reached the maximum of {maxRoundTrips} tool round-trips.");
+                    Logger.Warning("Stopping agent run: reached the maximum of {MaxRoundTrips} tool round-trips.", maxRoundTrips);
                     await InvokeCallbackSafelyAsync(
                         options?.OnBudgetExhaustedAsync,
                         cb => cb(maxRoundTrips, false, cancellationToken));
                     yield break;
                 }
 
-                Console.WriteLine($"[AgentRunner] Reached {maxRoundTrips} tool round-trips; running one wrap-up turn.");
+                Logger.Information("Reached {MaxRoundTrips} tool round-trips; running one wrap-up turn.", maxRoundTrips);
                 await InvokeCallbackSafelyAsync(
                     options?.OnBudgetExhaustedAsync,
                     cb => cb(maxRoundTrips, true, cancellationToken));
@@ -225,7 +228,7 @@ public static class AgentRunner
 
                 if (isError)
                 {
-                    Console.WriteLine($"[AgentRunner] Tool '{fc.Name}' returned an error: {(resultStr.Length > 300 ? resultStr[..300] : resultStr)}");
+                    Logger.Warning("Tool {ToolName} returned an error: {ErrorPreview}", fc.Name, resultStr.Length > 300 ? resultStr[..300] : resultStr);
                 }
 
                 await InvokeCallbackSafelyAsync(

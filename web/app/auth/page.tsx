@@ -3,8 +3,7 @@
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { Separator } from "@/components/ui/separator";
-import { Github, Mail, BookOpen, Sparkles, Zap, ArrowLeft, Loader2 } from "lucide-react";
+import { Github, BookOpen, Sparkles, Zap, ArrowLeft, Loader2 } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { useAuth } from "@/contexts/auth-context";
@@ -77,11 +76,6 @@ export default function AuthPage() {
     } finally {
       setIsLoading(false);
     }
-  };
-
-  const handleOAuthLogin = (provider: string) => {
-    // TODO: Implement OAuth login
-    console.log(`Login with ${provider}`);
   };
 
   const switchMode = () => {
@@ -315,38 +309,6 @@ export default function AuthPage() {
                 </Button>
               </form>
             )}
-
-            <div className="relative">
-              <div className="absolute inset-0 flex items-center">
-                <Separator />
-              </div>
-              <div className="relative flex justify-center text-xs uppercase">
-                <span className="bg-background px-2 text-muted-foreground">
-                  {t("authUi.orThirdParty")}
-                </span>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 gap-3">
-              <Button
-                variant="outline"
-                onClick={() => handleOAuthLogin("github")}
-                disabled={isLoading}
-                className="gap-2 h-11"
-              >
-                <Github className="h-4 w-4" />
-                GitHub
-              </Button>
-              <Button
-                variant="outline"
-                onClick={() => handleOAuthLogin("google")}
-                disabled={isLoading}
-                className="gap-2 h-11"
-              >
-                <Mail className="h-4 w-4" />
-                Google
-              </Button>
-            </div>
 
             <div className="text-center text-sm text-muted-foreground">
               {mode === "login" ? t("authUi.noAccount") : t("authUi.hasAccount")}{" "}

@@ -39,7 +39,7 @@ import { useTranslations } from "@/hooks/use-translations";
 const LM_STUDIO_LOCAL_ENDPOINT = "http://127.0.0.1:1234/v1";
 const LM_STUDIO_DEFAULT_MODEL = "google/gemma-4-e4b";
 
-type SettingGroupId = "default" | "aiContent" | "aiCatalog" | "aiTranslation" | "aiRuntime" | "aiOther";
+type SettingGroupId = "default" | "aiContent" | "aiCatalog" | "aiRuntime" | "aiOther";
 
 interface SettingGroup {
   id: SettingGroupId;
@@ -72,7 +72,6 @@ export default function AdminSettingsPage() {
 
   const resolveAiGroupId = useCallback((key: string): SettingGroupId => {
     const upperKey = key.toUpperCase();
-    if (upperKey.includes("TRANSLATION")) return "aiTranslation";
     if (upperKey.includes("CONTENT_") || upperKey === "WIKI_MAX_OUTPUT_TOKENS") return "aiContent";
     if (
       upperKey.includes("CATALOG") ||
@@ -108,11 +107,6 @@ export default function AdminSettingsPage() {
           return {
             title: t("admin.settings.groupTitles.aiCatalog"),
             description: t("admin.settings.groupDescriptions.aiCatalog"),
-          };
-        case "aiTranslation":
-          return {
-            title: t("admin.settings.groupTitles.aiTranslation"),
-            description: t("admin.settings.groupDescriptions.aiTranslation"),
           };
         case "aiRuntime":
           return {
@@ -281,7 +275,6 @@ export default function AdminSettingsPage() {
       const bucket: Record<SettingGroupId, SystemSetting[]> = {
         aiContent: [],
         aiCatalog: [],
-        aiTranslation: [],
         aiRuntime: [],
         aiOther: [],
         default: [],
@@ -292,7 +285,7 @@ export default function AdminSettingsPage() {
         bucket[groupId].push(setting);
       });
 
-      const order: SettingGroupId[] = ["aiContent", "aiCatalog", "aiTranslation", "aiRuntime", "aiOther"];
+      const order: SettingGroupId[] = ["aiContent", "aiCatalog", "aiRuntime", "aiOther"];
       acc[cat] = order.filter((id) => bucket[id].length > 0).map((id) => ({ id, settings: bucket[id] }));
       return acc;
     }, {});

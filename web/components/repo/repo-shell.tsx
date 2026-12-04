@@ -163,8 +163,6 @@ export function RepoShell({
     <div className="space-y-3">
       {branches && (
         <BranchLanguageSelector
-          owner={owner}
-          repo={repo}
           branches={branches}
           currentBranch={currentBranch}
           currentLanguage={currentLanguage}

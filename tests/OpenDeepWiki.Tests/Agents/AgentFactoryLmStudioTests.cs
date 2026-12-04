@@ -121,11 +121,9 @@ public class AgentFactoryLmStudioTests
 
         SystemSettingDefaults.ApplySettingToOption(options, "WIKI_CATALOG_REQUEST_TYPE", "lm-studio");
         SystemSettingDefaults.ApplySettingToOption(options, "WIKI_CONTENT_REQUEST_TYPE", "lmstudio");
-        SystemSettingDefaults.ApplySettingToOption(options, "WIKI_TRANSLATION_REQUEST_TYPE", "LMStudio");
 
         Assert.Equal(AiRequestType.LMStudio, options.CatalogRequestType);
         Assert.Equal(AiRequestType.LMStudio, options.ContentRequestType);
-        Assert.Equal(AiRequestType.LMStudio, options.TranslationRequestType);
     }
 
     [Fact]

@@ -26,16 +26,10 @@ public static class SystemSettingDefaults
         ("WIKI_CONTENT_ENDPOINT", "ai", "Content generation API endpoint"),
         ("WIKI_CONTENT_API_KEY", "ai", "Content generation API key"),
         ("WIKI_CONTENT_REQUEST_TYPE", "ai", "Content generation request type (OpenAI, OpenAIResponses, Anthropic, AzureOpenAI, Gemini, LMStudio)"),
-        ("WIKI_TRANSLATION_MODEL", "ai", "AI model used for translation"),
-        ("WIKI_TRANSLATION_ENDPOINT", "ai", "Translation API endpoint"),
-        ("WIKI_TRANSLATION_API_KEY", "ai", "Translation API key"),
-        ("WIKI_TRANSLATION_REQUEST_TYPE", "ai", "Translation request type (OpenAI, OpenAIResponses, Anthropic, AzureOpenAI, Gemini, LMStudio)"),
         ("WIKI_LANGUAGES", "ai", "Supported languages (comma-separated)"),
         ("WIKI_PARALLEL_COUNT", "ai", "Number of documents generated in parallel"),
         ("WIKI_MAX_OUTPUT_TOKENS", "ai", "Maximum output token count"),
         ("WIKI_DOCUMENT_GENERATION_TIMEOUT_MINUTES", "ai", "Document generation timeout (minutes)"),
-        ("WIKI_TRANSLATION_TIMEOUT_MINUTES", "ai", "Translation timeout (minutes)"),
-        ("WIKI_TITLE_TRANSLATION_TIMEOUT_MINUTES", "ai", "Title translation timeout (minutes)"),
         ("WIKI_README_MAX_LENGTH", "ai", "Maximum README content length"),
         ("WIKI_DIRECTORY_TREE_MAX_DEPTH", "ai", "Maximum directory tree depth"),
         ("WIKI_MAX_RETRY_ATTEMPTS", "ai", "Maximum retry attempts"),
@@ -162,16 +156,10 @@ public static class SystemSettingDefaults
             "WIKI_CONTENT_ENDPOINT" => options.ContentEndpoint,
             "WIKI_CONTENT_API_KEY" => options.ContentApiKey,
             "WIKI_CONTENT_REQUEST_TYPE" => options.ContentRequestType?.ToString(),
-            "WIKI_TRANSLATION_MODEL" => NormalizeDefaultModel(options.TranslationModel),
-            "WIKI_TRANSLATION_ENDPOINT" => options.TranslationEndpoint,
-            "WIKI_TRANSLATION_API_KEY" => options.TranslationApiKey,
-            "WIKI_TRANSLATION_REQUEST_TYPE" => options.TranslationRequestType?.ToString(),
             "WIKI_LANGUAGES" => options.Languages,
             "WIKI_PARALLEL_COUNT" => options.ParallelCount.ToString(),
             "WIKI_MAX_OUTPUT_TOKENS" => options.MaxOutputTokens.ToString(),
             "WIKI_DOCUMENT_GENERATION_TIMEOUT_MINUTES" => options.DocumentGenerationTimeoutMinutes.ToString(),
-            "WIKI_TRANSLATION_TIMEOUT_MINUTES" => options.TranslationTimeoutMinutes.ToString(),
-            "WIKI_TITLE_TRANSLATION_TIMEOUT_MINUTES" => options.TitleTranslationTimeoutMinutes.ToString(),
             "WIKI_README_MAX_LENGTH" => options.ReadmeMaxLength.ToString(),
             "WIKI_DIRECTORY_TREE_MAX_DEPTH" => options.DirectoryTreeMaxDepth.ToString(),
             "WIKI_MAX_RETRY_ATTEMPTS" => options.MaxRetryAttempts.ToString(),
@@ -212,18 +200,6 @@ public static class SystemSettingDefaults
             case "WIKI_CONTENT_REQUEST_TYPE" when AgentFactory.TryParseRequestType(value) is { } contentType:
                 options.ContentRequestType = contentType;
                 break;
-            case "WIKI_TRANSLATION_MODEL":
-                options.TranslationModel = value;
-                break;
-            case "WIKI_TRANSLATION_ENDPOINT":
-                options.TranslationEndpoint = value;
-                break;
-            case "WIKI_TRANSLATION_API_KEY":
-                options.TranslationApiKey = value;
-                break;
-            case "WIKI_TRANSLATION_REQUEST_TYPE" when AgentFactory.TryParseRequestType(value) is { } translationType:
-                options.TranslationRequestType = translationType;
-                break;
             case "WIKI_LANGUAGES":
                 options.Languages = value;
                 break;
@@ -235,12 +211,6 @@ public static class SystemSettingDefaults
                 break;
             case "WIKI_DOCUMENT_GENERATION_TIMEOUT_MINUTES" when int.TryParse(value, out var docTimeout):
                 options.DocumentGenerationTimeoutMinutes = docTimeout;
-                break;
-            case "WIKI_TRANSLATION_TIMEOUT_MINUTES" when int.TryParse(value, out var transTimeout):
-                options.TranslationTimeoutMinutes = transTimeout;
-                break;
-            case "WIKI_TITLE_TRANSLATION_TIMEOUT_MINUTES" when int.TryParse(value, out var titleTimeout):
-                options.TitleTranslationTimeoutMinutes = titleTimeout;
                 break;
             case "WIKI_README_MAX_LENGTH" when int.TryParse(value, out var readmeLength):
                 options.ReadmeMaxLength = readmeLength;

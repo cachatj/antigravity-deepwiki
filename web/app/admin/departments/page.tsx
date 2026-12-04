@@ -242,7 +242,7 @@ export default function AdminDepartmentsPage() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     fetchData();
@@ -349,7 +349,7 @@ export default function AdminDepartmentsPage() {
     } finally {
       setUserLoading(false);
     }
-  }, []);
+  }, [t]);
 
   const openAddUserDialog = () => {
     setUserSearchKeyword("");
@@ -406,7 +406,7 @@ export default function AdminDepartmentsPage() {
     } finally {
       setRepoLoading(false);
     }
-  }, []);
+  }, [t]);
 
   const openAddRepoDialog = () => {
     setRepoSearchKeyword("");

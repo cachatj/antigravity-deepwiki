@@ -5,7 +5,6 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using OpenDeepWiki.EFCore;
 using OpenDeepWiki.Entities;
-using OpenDeepWiki.Services.Translation;
 using OpenDeepWiki.Services.Wiki;
 using System.Diagnostics;
 

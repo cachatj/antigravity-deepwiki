@@ -1,9 +1,6 @@
 export { BottomAskBar } from "./bottom-ask-bar"
 export type { BottomAskBarProps } from "./bottom-ask-bar"
 
-export { FloatingBall } from "./floating-ball"
-export type { FloatingBallProps } from "./floating-ball"
-
 export { ChatPanel } from "./chat-panel"
 export type { ChatPanelProps, PendingChatSubmission } from "./chat-panel"
 
@@ -19,6 +16,3 @@ export { SUPPORTED_IMAGE_TYPES, MAX_IMAGE_SIZE } from "./image-upload"
 
 export { ChatAssistant, buildCatalogMenu } from "./chat-assistant"
 export type { ChatAssistantProps, RepoTreeNode } from "./chat-assistant"
-
-export { EmbedChatWidget } from "./embed-chat-widget"
-export type { EmbedChatWidgetProps } from "./embed-chat-widget"

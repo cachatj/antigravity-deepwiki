@@ -259,7 +259,6 @@ function calculateLayout(
     (sum, n) => sum + getSubtreeHeight(n) + NODE_GAP_V * 2,
     0
   );
-  const maxHeight = Math.max(leftHeight, rightHeight, CENTER_HEIGHT);
 
   // Position center node
   centerNode.x = 0;
@@ -330,8 +329,7 @@ function calculateLayout(
  */
 function drawMindMap(
   ctx: CanvasRenderingContext2D,
-  root: LayoutNode,
-  isDark: boolean
+  root: LayoutNode
 ) {
   // Draw connection lines - from parent to child
   const drawConnections = (parent: LayoutNode) => {
@@ -546,7 +544,7 @@ export function MindMapViewer({ content, owner, repo, branch = "main", gitUrl }:
     ctx.fillRect(0, 0, width, height);
 
     // Draw mind map
-    drawMindMap(ctx, root, isDark);
+    drawMindMap(ctx, root);
   }, [mounted, viewMode, treeNodes, repoName, isDark]);
 
   const actualScale = baseScale * scale;

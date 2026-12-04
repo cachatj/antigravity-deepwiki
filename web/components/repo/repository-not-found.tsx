@@ -88,6 +88,7 @@ export function RepositoryNotFound({ owner, repo, gitHubInfo }: RepositoryNotFou
           {/* Repository header */}
           <div className="flex items-start gap-4 mb-6">
             {gitHubInfo.avatarUrl && (
+              // eslint-disable-next-line @next/next/no-img-element -- external GitHub avatar URL
               <img
                 src={gitHubInfo.avatarUrl}
                 alt={owner}
