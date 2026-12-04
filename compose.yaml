@@ -1,4 +1,4 @@
-﻿services:
+services:
   opendeepwiki:
     # SECURITY: Build locally from source only — no external pre-compiled images
     build:
@@ -81,19 +81,17 @@
     volumes:
       # Named volume: SQLite over a macOS bind mount fails with 'disk I/O error' on large writes.
       - opendeepwiki-data:/data
+      # Live prompt editing without rebuilding the backend image.
+      - ./src/OpenDeepWiki/prompts:/app/prompts:ro
       #- /Users/jc-vht/code_sandbox/claims_denial_data_science:/vht-denials:ro
       #- /Users/jc-vht/code_sandbox/autogluon-local-new-client-tests:/vht-autogluon-local:ro
       #- /Users/jc-vht/code_sandbox/vht-ai-claims-engine:/vht-ai-claims-engine:ro
       #- /Users/jc-vht/code_sandbox/vht-ds-fabric:/vht-ds-fabric:ro
-      - /Users/jcachat/code_sandbox/edna_phm_sow_airflow_pipeline:/sow:ro
+      - /Users/jcachat/code_sandbox/edna_phm_sow_airflow_pipeline:/sow-0:ro
+      - /Users/jcachat/code_sandbox/edna_phm_sow_airflow_pipeline:/sow-1:ro
+      - /Users/jcachat/code_sandbox/edna_phm_sow_airflow_pipeline:/sow-2:ro
       - /Users/jcachat/code_sandbox/cistern-water-level-monitor:/cistern-water-level-monitor:ro
       - /Users/jcachat/code_sandbox/cistern-water-level-monitor-eink-display:/cistern-water-level-monitor-einkdisplay:ro
-      - /Users/jcachat/code_sandbox/big-AGI:/big-AGI:ro
-      - /Users/jcachat/code_sandbox/deepwiki-open:/deepwiki-open:ro
-      - /Users/jcachat/code_sandbox/DMoHN-interactive-timeline:/DMoHN-interactive-timeline:ro
-      - /Users/jcachat/code_sandbox/Durable_Analytic_Products_DAP_rubrics:/DAP_rubrics:ro
-      - /Users/jcachat/code_sandbox/movement-pattern-analysis_to_pattern-of-life_trajectory_analytics:/trajectory-analytics:ro
-      - /Users/jcachat/code_sandbox/weltgeist:/weltgeist:ro
 
   web:
     # SECURITY: Build locally from source only — no external pre-compiled images
