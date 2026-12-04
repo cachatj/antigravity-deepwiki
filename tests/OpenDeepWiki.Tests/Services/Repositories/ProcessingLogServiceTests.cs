@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.HttpResults;
@@ -409,8 +410,14 @@ public class ProcessingLogServiceTests
         Assert.Equal(1, secondPass.CompletedDocuments);
     }
 
-    [Fact]
-    public async Task GetLogsAsync_SummaryWithoutFoundMessage_DerivesTotalFromSuccessSkippedFailedCounts()
+    [Theory]
+    [InlineData("Document generation completed, success: 6, skipped: 2, failed: 1, took: 1200ms", 9, 9)]
+    [InlineData("Document generation completed: 11 succeeded, 1 failed, 0 skipped out of 12 in 2m 15s", 12, 12)]
+    [InlineData("Document generation completed: 8 succeeded, 2 failed, 1 skipped", 11, 11)]
+    public async Task GetLogsAsync_SummaryWithoutFoundMessage_DerivesTotalFromSuccessSkippedFailedCounts(
+        string summaryMessage,
+        int expectedTotal,
+        int expectedCompleted)
     {
         await using var harness = await TestHarness.CreateAsync(DbProvider.Sqlite);
         var repoId = await harness.SeedRepositoryAsync("org", "summary-only");
@@ -422,14 +429,122 @@ public class ProcessingLogServiceTests
                 Id = "s-01",
                 RepositoryId = repoId,
                 Step = ProcessingStep.Content,
-                Message = "Document generation completed, success: 6, skipped: 2, failed: 1, took: 1200ms",
+                Message = summaryMessage,
                 CreatedAt = new DateTime(2026, 4, 2, 10, 0, 0, DateTimeKind.Utc)
             }
         });
 
         var result = await harness.Service.GetLogsAsync(repoId, limit: 10);
-        Assert.Equal(9, result.TotalDocuments);
-        Assert.Equal(9, result.CompletedDocuments);
+        Assert.Equal(expectedTotal, result.TotalDocuments);
+        Assert.Equal(expectedCompleted, result.CompletedDocuments);
+    }
+
+    [Fact]
+    public async Task GetLogsAsync_Sqlite_FractionalTickJsonRoundTrip_PreservesExactCursorPagination()
+    {
+        await using var harness = await TestHarness.CreateAsync(DbProvider.Sqlite);
+        var repoId = await harness.SeedRepositoryAsync("org", "tick-repo", status: RepositoryStatus.Processing);
+
+        var baseTime = new DateTime(2026, 6, 15, 14, 30, 0, DateTimeKind.Utc);
+        var seededLogs = new List<RepositoryProcessingLog>
+        {
+            new() { Id = "t-01", RepositoryId = repoId, Step = ProcessingStep.Workspace, Message = "Whole second", CreatedAt = baseTime },
+            new() { Id = "t-02", RepositoryId = repoId, Step = ProcessingStep.Content, Message = "100ms (.1)", CreatedAt = baseTime.AddTicks(1_000_000) },
+            new() { Id = "t-03", RepositoryId = repoId, Step = ProcessingStep.Content, Message = "Fractional tick A", CreatedAt = baseTime.AddTicks(1_234_567) },
+            new() { Id = "t-04", RepositoryId = repoId, Step = ProcessingStep.Content, Message = "Fractional tick B (same tick)", CreatedAt = baseTime.AddTicks(1_234_567) },
+            new() { Id = "t-05", RepositoryId = repoId, Step = ProcessingStep.Content, Message = "Next tick (+1 tick)", CreatedAt = baseTime.AddTicks(1_234_568) },
+            new() { Id = "t-06", RepositoryId = repoId, Step = ProcessingStep.Complete, Message = "Max sub-second tick", CreatedAt = baseTime.AddTicks(9_999_999) }
+        };
+
+        await harness.SeedLogsAsync(seededLogs);
+
+        var webJsonOptions = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+        var expectedIds = seededLogs.Select(l => l.Id).ToList();
+
+        // Helper mimicking ASP.NET Core JSON serialization -> query string DateTime.TryParse round-trip
+        static (DateTime parsedLocal, DateTime parsedRoundtrip, string id) RoundTripCursorViaJson(
+            ProcessingLogResponse response,
+            int index,
+            JsonSerializerOptions options)
+        {
+            var apiResponse = new ProcessingLogApiResponse
+            {
+                Status = RepositoryStatus.Processing,
+                StatusName = RepositoryStatus.Processing.ToString(),
+                CurrentStep = response.CurrentStep,
+                CurrentStepName = response.CurrentStep.ToString(),
+                TotalDocuments = response.TotalDocuments,
+                CompletedDocuments = response.CompletedDocuments,
+                StartedAt = response.StartedAt,
+                TotalCount = response.TotalCount,
+                HasMore = response.HasMore,
+                Logs = response.Logs.Select(l => new ProcessingLogApiItem
+                {
+                    Id = l.Id,
+                    Step = l.Step,
+                    StepName = l.Step.ToString(),
+                    Message = l.Message,
+                    IsAiOutput = l.IsAiOutput,
+                    ToolName = l.ToolName,
+                    CreatedAt = l.CreatedAt
+                }).ToList()
+            };
+
+            var json = JsonSerializer.Serialize(apiResponse, options);
+            using var doc = JsonDocument.Parse(json);
+            var item = doc.RootElement.GetProperty("logs")[index];
+            var rawCreatedAt = item.GetProperty("createdAt").GetString()!;
+            var id = item.GetProperty("id").GetString()!;
+
+            // Verify UTC 'Z' suffix is serialized so browsers and parsers preserve exact UTC instant
+            Assert.EndsWith("Z", rawCreatedAt, StringComparison.Ordinal);
+
+            // Parse using default DateTime.TryParse (produces DateTimeKind.Local) and RoundtripKind (DateTimeKind.Utc)
+            Assert.True(DateTime.TryParse(rawCreatedAt, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedLocal));
+            Assert.True(DateTime.TryParse(rawCreatedAt, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsedRoundtrip));
+
+            return (parsedLocal, parsedRoundtrip, id);
+        }
+
+        // 1. Walk backward with limit = 2 using JSON-roundtripped before + beforeId cursors (Local kind)
+        var backwardPages = new List<List<ProcessingLogItem>>();
+        var current = await harness.Service.GetLogsAsync(repoId, limit: 2);
+        backwardPages.Add(current.Logs);
+
+        while (current.HasMore)
+        {
+            var (beforeLocal, _, beforeId) = RoundTripCursorViaJson(current, 0, webJsonOptions);
+            current = await harness.Service.GetLogsAsync(repoId, limit: 2, before: beforeLocal, beforeId: beforeId);
+            backwardPages.Add(current.Logs);
+        }
+
+        backwardPages.Reverse();
+        Assert.Equal(expectedIds, backwardPages.SelectMany(p => p).Select(l => l.Id));
+
+        // 2. Walk forward with limit = 2 from the first entry using JSON-roundtripped since + sinceId cursors
+        var firstPage = new ProcessingLogResponse { Logs = new List<ProcessingLogItem> { backwardPages[0][0] } };
+        var (sinceCursor, _, sinceId) = RoundTripCursorViaJson(firstPage, 0, webJsonOptions);
+        var forwardIds = new List<string> { sinceId };
+
+        while (true)
+        {
+            var next = await harness.Service.GetLogsAsync(repoId, since: sinceCursor, limit: 2, sinceId: sinceId);
+            forwardIds.AddRange(next.Logs.Select(l => l.Id));
+
+            if (!next.HasMore)
+            {
+                // Verify one more poll at the very last fractional-tick cursor returns zero duplicates
+                var (_, lastRoundtrip, lastId) = RoundTripCursorViaJson(next, next.Logs.Count - 1, webJsonOptions);
+                var tailEnd = await harness.Service.GetLogsAsync(repoId, since: lastRoundtrip, limit: 2, sinceId: lastId);
+                Assert.Empty(tailEnd.Logs);
+                Assert.False(tailEnd.HasMore);
+                break;
+            }
+
+            (sinceCursor, _, sinceId) = RoundTripCursorViaJson(next, next.Logs.Count - 1, webJsonOptions);
+        }
+
+        Assert.Equal(expectedIds, forwardIds);
     }
 
     [Fact]

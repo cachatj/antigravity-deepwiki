@@ -24,7 +24,11 @@ public class ProcessingLogService : IProcessingLogService
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private static readonly Regex SummaryCountRegex = new(
-        @"\b(?:success|failed|skipped)\s*:\s*(\d+)",
+        @"\b(?:(?:succeeded|success|failed|skipped)\s*:\s*(\d+)|(\d+)\s+(?:succeeded|success|failed|skipped))\b",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex OutOfTotalRegex = new(
+        @"\bout\s+of\s+(\d+)\b",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
     private readonly IServiceScopeFactory _scopeFactory;
@@ -269,18 +273,26 @@ public class ProcessingLogService : IProcessingLogService
                 continue;
             }
 
-            // Match the "Document generation completed" summary message (including optional success/failed/skipped counts)
+            // Match the "Document generation completed" summary message (supports both "key: N" and "N succeeded|failed|skipped [out of Y]")
             if (message.Contains("Document generation completed", StringComparison.OrdinalIgnoreCase))
             {
                 var summaryCount = 0;
                 foreach (Match countMatch in SummaryCountRegex.Matches(message))
                 {
-                    summaryCount += int.Parse(countMatch.Groups[1].Value);
+                    var digits = countMatch.Groups[1].Success
+                        ? countMatch.Groups[1].Value
+                        : countMatch.Groups[2].Value;
+                    summaryCount += int.Parse(digits);
                 }
 
-                if (total == 0 && summaryCount > 0)
+                var outOfMatch = OutOfTotalRegex.Match(message);
+                var parsedTotal = outOfMatch.Success
+                    ? int.Parse(outOfMatch.Groups[1].Value)
+                    : summaryCount;
+
+                if (total == 0 && parsedTotal > 0)
                 {
-                    total = summaryCount;
+                    total = parsedTotal;
                 }
 
                 completed = total > 0 ? total : Math.Max(completed, summaryCount);
