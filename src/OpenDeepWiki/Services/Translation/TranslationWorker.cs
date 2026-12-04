@@ -233,10 +233,14 @@ public class TranslationWorker : BackgroundService
         // Record translation start
         if (processingLogService != null)
         {
+            var startMessage = task.RetryCount > 0
+                ? $"[Retry] Starting translation task retry ({task.RetryCount}/{task.MaxRetryCount}) -> {task.TargetLanguageCode}"
+                : $"Starting translation task -> {task.TargetLanguageCode}";
+
             await processingLogService.LogAsync(
                 task.RepositoryId,
                 ProcessingStep.Translation,
-                $"Starting translation task: {task.TargetLanguageCode}",
+                startMessage,
                 cancellationToken: stoppingToken);
         }
 
@@ -299,7 +303,7 @@ public class TranslationWorker : BackgroundService
                     await processingLogService.LogAsync(
                         task.RepositoryId,
                         ProcessingStep.Translation,
-                        $"Translation completed: {task.TargetLanguageCode}, took {stopwatch.ElapsedMilliseconds}ms",
+                        $"Translation task completed ({sourceBranchLanguage.LanguageCode} -> {task.TargetLanguageCode}) for {repository.OrgName}/{repository.RepoName}@{branch.BranchName} in {ProcessingLogFormatter.FormatDuration(stopwatch.Elapsed)}",
                         cancellationToken: stoppingToken);
                 }
             }
@@ -328,10 +332,16 @@ public class TranslationWorker : BackgroundService
             // Record failure
             if (processingLogService != null)
             {
+                var nextAttempt = task.RetryCount + 1;
+                var willRetry = nextAttempt < task.MaxRetryCount;
+                var failureMessage = willRetry
+                    ? $"[Retry] Translation task failed (-> {task.TargetLanguageCode}, attempt {nextAttempt}/{task.MaxRetryCount}, will retry) after {ProcessingLogFormatter.FormatDuration(stopwatch.Elapsed)}: {ProcessingLogFormatter.FormatExceptionSummary(ex)}"
+                    : $"[Error] Translation task failed permanently (-> {task.TargetLanguageCode}, exhausted {task.MaxRetryCount} attempts) after {ProcessingLogFormatter.FormatDuration(stopwatch.Elapsed)}: {ProcessingLogFormatter.FormatExceptionSummary(ex)}";
+
                 await processingLogService.LogAsync(
                     task.RepositoryId,
                     ProcessingStep.Translation,
-                    $"Translation failed: {task.TargetLanguageCode} - {ex.Message}",
+                    failureMessage,
                     cancellationToken: stoppingToken);
             }
         }

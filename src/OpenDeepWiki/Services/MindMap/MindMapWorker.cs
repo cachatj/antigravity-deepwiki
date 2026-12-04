@@ -124,13 +124,20 @@ public class MindMapWorker : BackgroundService
             generator.SetCurrentRepository(repository.Id);
         }
 
+        var isRetryAfterFailure = branchLanguage.MindMapStatus == MindMapStatus.Failed;
+        var shortCommit = ProcessingLogFormatter.ShortCommit(branch.LastCommitId);
+
         // Record generation start
         if (processingLogService != null)
         {
+            var startMessage = isRetryAfterFailure
+                ? $"[Recreate] [mindmap] Retrying previously failed mind map generation for {repository.OrgName}/{repository.RepoName}@{branch.BranchName} ({branchLanguage.LanguageCode}, commit {shortCommit})"
+                : $"[mindmap] Starting mind map generation for {repository.OrgName}/{repository.RepoName}@{branch.BranchName} ({branchLanguage.LanguageCode}, commit {shortCommit})";
+
             await processingLogService.LogAsync(
                 repository.Id,
                 ProcessingStep.MindMap,
-                $"Starting mind map generation: {branchLanguage.LanguageCode}",
+                startMessage,
                 cancellationToken: stoppingToken);
         }
 
@@ -159,7 +166,7 @@ public class MindMapWorker : BackgroundService
                     await processingLogService.LogAsync(
                         repository.Id,
                         ProcessingStep.MindMap,
-                        $"Mind map generation completed: {branchLanguage.LanguageCode}, took {stopwatch.ElapsedMilliseconds}ms",
+                        $"[mindmap] Mind map worker completed for {repository.OrgName}/{repository.RepoName}@{branch.BranchName} ({branchLanguage.LanguageCode}) in {ProcessingLogFormatter.FormatDuration(stopwatch.Elapsed)}",
                         cancellationToken: stoppingToken);
                 }
             }
@@ -186,7 +193,7 @@ public class MindMapWorker : BackgroundService
                 await processingLogService.LogAsync(
                     repository.Id,
                     ProcessingStep.MindMap,
-                    $"Mind map generation failed: {branchLanguage.LanguageCode} - {ex.Message}",
+                    $"[Error] [mindmap] Mind map generation failed for {repository.OrgName}/{repository.RepoName}@{branch.BranchName} ({branchLanguage.LanguageCode}) after {ProcessingLogFormatter.FormatDuration(stopwatch.Elapsed)}: {ProcessingLogFormatter.FormatExceptionSummary(ex)}",
                     cancellationToken: stoppingToken);
             }
         }

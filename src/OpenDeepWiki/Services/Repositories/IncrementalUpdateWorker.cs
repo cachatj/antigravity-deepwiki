@@ -78,6 +78,7 @@ public class IncrementalUpdateWorker : BackgroundService
         using var scope = _scopeFactory.CreateScope();
         var context = scope.ServiceProvider.GetRequiredService<IContext>();
         var updateService = scope.ServiceProvider.GetRequiredService<IIncrementalUpdateService>();
+        var processingLogService = scope.ServiceProvider.GetService<IProcessingLogService>();
 
         // 1. Process high-priority tasks first (manually triggered)
         var pendingTasks = await GetPendingTasksAsync(context, stoppingToken);
@@ -90,7 +91,7 @@ public class IncrementalUpdateWorker : BackgroundService
                 break;
             }
 
-            await ProcessSingleTaskAsync(context, updateService, task, stoppingToken);
+            await ProcessSingleTaskAsync(context, updateService, processingLogService, task, stoppingToken);
         }
 
         // 2. Check repositories that need scheduled updates
@@ -117,6 +118,7 @@ public class IncrementalUpdateWorker : BackgroundService
     private async Task ProcessSingleTaskAsync(
         IContext context,
         IIncrementalUpdateService updateService,
+        IProcessingLogService? processingLogService,
         IncrementalUpdateTask task,
         CancellationToken stoppingToken)
     {
@@ -172,6 +174,22 @@ public class IncrementalUpdateWorker : BackgroundService
             _logger.LogError(ex,
                 "Task processing failed with exception. TaskId: {TaskId}",
                 task.Id);
+
+            if (processingLogService != null)
+            {
+                try
+                {
+                    await processingLogService.LogAsync(
+                        task.RepositoryId,
+                        ProcessingStep.Workspace,
+                        $"[Error] [incremental] Incremental update worker task failed (retry #{task.RetryCount}): {Wiki.ProcessingLogFormatter.FormatExceptionSummary(ex)}",
+                        cancellationToken: stoppingToken);
+                }
+                catch
+                {
+                    // Never fail task cleanup due to logging failure
+                }
+            }
         }
     }
 
