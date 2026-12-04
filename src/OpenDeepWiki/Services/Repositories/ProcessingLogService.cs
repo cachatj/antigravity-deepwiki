@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using OpenDeepWiki.EFCore;
@@ -10,6 +11,22 @@ namespace OpenDeepWiki.Services.Repositories;
 /// </summary>
 public class ProcessingLogService : IProcessingLogService
 {
+    private static readonly Regex FoundDocumentsRegex = new(
+        @"Found\s*(\d+)\s*documents",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex CompletedDocumentRegex = new(
+        @"Document\s+(?:completed|skipped|failed)\s*\((\d+)/(\d+)\)",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex StartingDocumentRegex = new(
+        @"(?:Starting document generation|Generating document)\s*\((\d+)/(\d+)\)",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static readonly Regex SummaryCountRegex = new(
+        @"\b(?:success|failed|skipped)\s*:\s*(\d+)",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
     private readonly IServiceScopeFactory _scopeFactory;
 
     public ProcessingLogService(IServiceScopeFactory scopeFactory)
@@ -50,22 +67,106 @@ public class ProcessingLogService : IProcessingLogService
         string repositoryId,
         DateTime? since = null,
         int limit = 100,
+        DateTime? before = null,
+        string? sinceId = null,
+        string? beforeId = null,
         CancellationToken cancellationToken = default)
     {
+        if (limit <= 0)
+        {
+            limit = 100;
+        }
+
+        var sinceUtc = NormalizeToUtc(since);
+        var beforeUtc = NormalizeToUtc(before);
+        var normalizedSinceId = string.IsNullOrWhiteSpace(sinceId) ? null : sinceId;
+        var normalizedBeforeId = string.IsNullOrWhiteSpace(beforeId) ? null : beforeId;
+
         using var scope = _scopeFactory.CreateScope();
         var context = scope.ServiceProvider.GetRequiredService<IContext>();
 
-        var query = context.RepositoryProcessingLogs
+        var baseQuery = context.RepositoryProcessingLogs
+            .AsNoTracking()
             .Where(log => log.RepositoryId == repositoryId);
 
-        if (since.HasValue)
+        var totalCount = await baseQuery.CountAsync(cancellationToken);
+        if (totalCount == 0)
         {
-            query = query.Where(log => log.CreatedAt > since.Value);
+            return new ProcessingLogResponse
+            {
+                CurrentStep = ProcessingStep.Workspace,
+                Logs = new List<ProcessingLogItem>(),
+                TotalDocuments = 0,
+                CompletedDocuments = 0,
+                StartedAt = null,
+                TotalCount = 0,
+                HasMore = false
+            };
         }
 
-        var logs = await query
+        var startedAt = NormalizeToUtc(await baseQuery
+            .OrderBy(log => log.CreatedAt)
+            .ThenBy(log => log.Id)
+            .Select(log => (DateTime?)log.CreatedAt)
+            .FirstOrDefaultAsync(cancellationToken));
+
+        var currentStep = await baseQuery
             .OrderByDescending(log => log.CreatedAt)
-            .Take(limit)
+            .ThenByDescending(log => log.Id)
+            .Select(log => (ProcessingStep?)log.Step)
+            .FirstOrDefaultAsync(cancellationToken) ?? ProcessingStep.Workspace;
+
+        var contentMessages = await baseQuery
+            .Where(log => log.Step == ProcessingStep.Content &&
+                          !log.IsAiOutput &&
+                          (log.ToolName == null || log.ToolName == ""))
+            .OrderBy(log => log.CreatedAt)
+            .ThenBy(log => log.Id)
+            .Select(log => log.Message)
+            .ToListAsync(cancellationToken);
+
+        var (totalDocuments, completedDocuments) = ParseDocumentProgress(contentMessages);
+
+        var filteredQuery = baseQuery;
+
+        if (sinceUtc.HasValue)
+        {
+            var cursorTime = sinceUtc.Value;
+            if (normalizedSinceId != null)
+            {
+                filteredQuery = filteredQuery.Where(log =>
+                    log.CreatedAt > cursorTime ||
+                    (log.CreatedAt == cursorTime && string.Compare(log.Id, normalizedSinceId) > 0));
+            }
+            else
+            {
+                filteredQuery = filteredQuery.Where(log => log.CreatedAt > cursorTime);
+            }
+        }
+
+        if (beforeUtc.HasValue)
+        {
+            var cursorTime = beforeUtc.Value;
+            if (normalizedBeforeId != null)
+            {
+                filteredQuery = filteredQuery.Where(log =>
+                    log.CreatedAt < cursorTime ||
+                    (log.CreatedAt == cursorTime && string.Compare(log.Id, normalizedBeforeId) < 0));
+            }
+            else
+            {
+                filteredQuery = filteredQuery.Where(log => log.CreatedAt < cursorTime);
+            }
+        }
+
+        var isIncrementalTail = sinceUtc.HasValue;
+        var orderedQuery = isIncrementalTail
+            ? filteredQuery.OrderBy(log => log.CreatedAt).ThenBy(log => log.Id)
+            : filteredQuery.OrderByDescending(log => log.CreatedAt).ThenByDescending(log => log.Id);
+
+        var fetchLimit = limit < int.MaxValue ? limit + 1 : int.MaxValue;
+        var logs = await orderedQuery
+            .Take(fetchLimit)
             .Select(log => new ProcessingLogItem
             {
                 Id = log.Id,
@@ -77,17 +178,22 @@ public class ProcessingLogService : IProcessingLogService
             })
             .ToListAsync(cancellationToken);
 
-        // Reverse the list so it is in chronological order (earliest first)
-        logs.Reverse();
+        var hasMore = logs.Count > limit;
+        if (hasMore)
+        {
+            logs.RemoveAt(limit);
+        }
 
-        // Get the current step (step of the latest log entry)
-        var currentStep = logs.LastOrDefault()?.Step ?? ProcessingStep.Workspace;
+        if (!isIncrementalTail)
+        {
+            // Reverse the list so it is in chronological order (earliest first)
+            logs.Reverse();
+        }
 
-        // Parse document generation progress
-        var (totalDocuments, completedDocuments) = ParseDocumentProgress(logs);
-
-        // Get the start time (timestamp of the first log entry)
-        var startedAt = logs.FirstOrDefault()?.CreatedAt;
+        foreach (var item in logs)
+        {
+            item.CreatedAt = NormalizeToUtc(item.CreatedAt);
+        }
 
         return new ProcessingLogResponse
         {
@@ -95,35 +201,53 @@ public class ProcessingLogService : IProcessingLogService
             Logs = logs,
             TotalDocuments = totalDocuments,
             CompletedDocuments = completedDocuments,
-            StartedAt = startedAt
+            StartedAt = startedAt,
+            TotalCount = totalCount,
+            HasMore = hasMore
         };
     }
 
+    private static DateTime NormalizeToUtc(DateTime value)
+    {
+        return value.Kind switch
+        {
+            DateTimeKind.Utc => value,
+            DateTimeKind.Local => value.ToUniversalTime(),
+            _ => DateTime.SpecifyKind(value, DateTimeKind.Utc)
+        };
+    }
+
+    private static DateTime? NormalizeToUtc(DateTime? value)
+    {
+        return value.HasValue ? NormalizeToUtc(value.Value) : null;
+    }
+
     /// <summary>
-    /// Parse document generation progress from logs
+    /// Parse document generation progress from chronological non-AI, non-tool Content log messages
     /// </summary>
-    private static (int total, int completed) ParseDocumentProgress(List<ProcessingLogItem> logs)
+    private static (int total, int completed) ParseDocumentProgress(IEnumerable<string> messages)
     {
         int total = 0;
         int completed = 0;
 
-        foreach (var log in logs)
+        foreach (var message in messages)
         {
-            if (log.Step != ProcessingStep.Content || log.IsAiOutput || !string.IsNullOrEmpty(log.ToolName))
-                continue;
-
-            // Match the "Found X documents to generate" format
-            var totalMatch = System.Text.RegularExpressions.Regex.Match(
-                log.Message, @"Found\s*(\d+)\s*documents");
-            if (totalMatch.Success)
+            if (string.IsNullOrEmpty(message))
             {
-                total = int.Parse(totalMatch.Groups[1].Value);
                 continue;
             }
 
-            // Match the "Document completed (X/Y)" format (completion is authoritative)
-            var completedMatch = System.Text.RegularExpressions.Regex.Match(
-                log.Message, @"Document completed\s*\((\d+)/(\d+)\)");
+            // Match the "Found X documents to generate" format (starts a new document batch)
+            var totalMatch = FoundDocumentsRegex.Match(message);
+            if (totalMatch.Success)
+            {
+                total = int.Parse(totalMatch.Groups[1].Value);
+                completed = 0;
+                continue;
+            }
+
+            // Match "Document completed (X/Y)", "Document skipped (X/Y)", or "Document failed (X/Y)"
+            var completedMatch = CompletedDocumentRegex.Match(message);
             if (completedMatch.Success)
             {
                 completed = Math.Max(completed, int.Parse(completedMatch.Groups[1].Value));
@@ -134,23 +258,38 @@ public class ProcessingLogService : IProcessingLogService
                 continue;
             }
 
-            // Match "Starting document generation (X/Y)" or the legacy "Generating document (X/Y)" format - only used to fill in the total
-            var progressMatch = System.Text.RegularExpressions.Regex.Match(
-                log.Message, @"(Starting document generation|Generating document)\s*\((\d+)/(\d+)\)");
+            // Match "Starting document generation (X/Y)" or legacy "Generating document (X/Y)" - only used to fill in total
+            var progressMatch = StartingDocumentRegex.Match(message);
             if (progressMatch.Success)
             {
                 if (total == 0)
                 {
-                    total = int.Parse(progressMatch.Groups[3].Value);
+                    total = int.Parse(progressMatch.Groups[2].Value);
                 }
                 continue;
             }
 
-            // Match the "Document generation completed" format
-            if (log.Message.Contains("Document generation completed"))
+            // Match the "Document generation completed" summary message (including optional success/failed/skipped counts)
+            if (message.Contains("Document generation completed", StringComparison.OrdinalIgnoreCase))
             {
-                completed = total;
+                var summaryCount = 0;
+                foreach (Match countMatch in SummaryCountRegex.Matches(message))
+                {
+                    summaryCount += int.Parse(countMatch.Groups[1].Value);
+                }
+
+                if (total == 0 && summaryCount > 0)
+                {
+                    total = summaryCount;
+                }
+
+                completed = total > 0 ? total : Math.Max(completed, summaryCount);
             }
+        }
+
+        if (total > 0 && completed > total)
+        {
+            completed = total;
         }
 
         return (total, completed);
