@@ -4,6 +4,7 @@ using FsCheck.Xunit;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 using OpenDeepWiki.Services.Chat;
+using OpenDeepWiki.Tests.Chat.Sessions;
 
 namespace OpenDeepWiki.Tests.Services.Chat;
 

@@ -15,13 +15,11 @@ import {
   GitBranch,
   Calendar,
   Bookmark,
-  Bell,
   Star,
   GitFork,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { addBookmark, removeBookmark, getBookmarkStatus } from "@/lib/bookmark-api";
-import { addSubscription, removeSubscription, getSubscriptionStatus } from "@/lib/subscription-api";
 import { toast } from "sonner";
 
 const STATUS_CONFIG: Record<RepositoryStatus, {
@@ -82,22 +80,16 @@ export function PublicRepositoryCard({ repository }: PublicRepositoryCardProps) 
   const createdDate = new Date(repository.createdAt).toLocaleDateString();
 
   const [isBookmarked, setIsBookmarked] = useState(false);
-  const [isSubscribed, setIsSubscribed] = useState(false);
   const [bookmarkLoading, setBookmarkLoading] = useState(false);
-  const [subscribeLoading, setSubscribeLoading] = useState(false);
 
-  // Fetch bookmark and subscription status
+  // Fetch bookmark status
   useEffect(() => {
     if (!user) return;
 
     const fetchStatus = async () => {
       try {
-        const [bookmarkRes, subscribeRes] = await Promise.all([
-          getBookmarkStatus(repository.id, user.id),
-          getSubscriptionStatus(repository.id, user.id),
-        ]);
+        const bookmarkRes = await getBookmarkStatus(repository.id, user.id);
         setIsBookmarked(bookmarkRes.isBookmarked);
-        setIsSubscribed(subscribeRes.isSubscribed);
       } catch {
         // Silently ignore errors
       }
@@ -128,29 +120,6 @@ export function PublicRepositoryCard({ repository }: PublicRepositoryCardProps) 
       setBookmarkLoading(false);
     }
   }, [user, repository.id, isBookmarked, bookmarkLoading, t]);
-
-  const handleSubscribe = useCallback(async (e: React.MouseEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    if (!user || subscribeLoading) return;
-
-    setSubscribeLoading(true);
-    try {
-      if (isSubscribed) {
-        await removeSubscription(repository.id, user.id);
-        setIsSubscribed(false);
-        toast.success(t("home.actions.subscribeRemoved"));
-      } else {
-        await addSubscription({ userId: user.id, repositoryId: repository.id });
-        setIsSubscribed(true);
-        toast.success(t("home.actions.subscribeSuccess"));
-      }
-    } catch {
-      toast.error(t("home.actions.actionError"));
-    } finally {
-      setSubscribeLoading(false);
-    }
-  }, [user, repository.id, isSubscribed, subscribeLoading, t]);
 
   return (
     <Link href={`/${repository.orgName}/${repository.repoName}`}>
@@ -185,7 +154,7 @@ export function PublicRepositoryCard({ repository }: PublicRepositoryCardProps) 
                   </div>
                 )}
               </div>
-              {/* Bookmark and subscribe buttons - visible to logged-in users only */}
+              {/* Bookmark button - visible to logged-in users only */}
               {user && (
                 <div className="flex items-center gap-1">
                   <Button
@@ -203,23 +172,6 @@ export function PublicRepositoryCard({ repository }: PublicRepositoryCardProps) 
                       <Loader2 className="h-4 w-4 animate-spin" />
                     ) : (
                       <Bookmark className={cn("h-4 w-4", isBookmarked && "fill-current")} />
-                    )}
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="icon"
-                    className={cn(
-                      "h-7 w-7",
-                      isSubscribed && "text-blue-500 hover:text-blue-600"
-                    )}
-                    onClick={handleSubscribe}
-                    disabled={subscribeLoading}
-                    title={isSubscribed ? t("home.actions.subscribed") : t("home.actions.subscribe")}
-                  >
-                    {subscribeLoading ? (
-                      <Loader2 className="h-4 w-4 animate-spin" />
-                    ) : (
-                      <Bell className={cn("h-4 w-4", isSubscribed && "fill-current")} />
                     )}
                   </Button>
                 </div>

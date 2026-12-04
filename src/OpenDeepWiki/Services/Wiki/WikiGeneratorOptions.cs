@@ -106,18 +106,6 @@ public class WikiGeneratorOptions
     public int DocumentGenerationTimeoutMinutes { get; set; } = 60;
 
     /// <summary>
-    /// Timeout in minutes for translation tasks.
-    /// Default: 20 minutes
-    /// </summary>
-    public int TranslationTimeoutMinutes { get; set; } = 45;
-
-    /// <summary>
-    /// Timeout in minutes for catalog title translation tasks.
-    /// Default: 2 minutes
-    /// </summary>
-    public int TitleTranslationTimeoutMinutes { get; set; } = 2;
-
-    /// <summary>
     /// Maximum length for README content before truncation.
     /// Default: 4000 characters
     /// </summary>
@@ -147,50 +135,6 @@ public class WikiGeneratorOptions
     /// If not set, uses the default request type.
     /// </summary>
     public AiRequestType? ContentRequestType { get; set; } = AiRequestType.Gemini;
-
-    /// <summary>
-    /// The AI model to use for translation.
-    /// Default: uses ContentModel if not specified.
-    /// </summary>
-    public string? TranslationModel { get; set; }
-
-    /// <summary>
-    /// Optional custom endpoint for translation.
-    /// If not set, falls back to ContentEndpoint.
-    /// </summary>
-    public string? TranslationEndpoint { get; set; }
-
-    /// <summary>
-    /// Optional API key for translation.
-    /// If not set, falls back to ContentApiKey.
-    /// </summary>
-    public string? TranslationApiKey { get; set; }
-
-    /// <summary>
-    /// The request type for translation (e.g., OpenAI, Azure, Claude).
-    /// If not set, falls back to ContentRequestType.
-    /// </summary>
-    public AiRequestType? TranslationRequestType { get; set; } = AiRequestType.Gemini;
-
-    /// <summary>
-    /// Gets the list of target languages for translation (excluding the primary language).
-    /// </summary>
-    /// <param name="primaryLanguage">The primary language code to exclude.</param>
-    /// <returns>List of language codes to translate to.</returns>
-    public List<string> GetTranslationLanguages(string primaryLanguage)
-    {
-        if (string.IsNullOrWhiteSpace(Languages))
-        {
-            return new List<string>();
-        }
-
-        return Languages
-            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Select(l => l.ToLowerInvariant())
-            .Where(l => !string.Equals(l, primaryLanguage, StringComparison.OrdinalIgnoreCase))
-            .Distinct()
-            .ToList();
-    }
 
     /// <summary>
     /// Gets the parallel count from environment variable or returns default value.
@@ -248,29 +192,5 @@ public class WikiGeneratorOptions
             ApiKey = ContentApiKey,
             RequestType = ContentRequestType
         };
-    }
-
-    /// <summary>
-    /// Gets the AiRequestOptions for translation.
-    /// Falls back to content options if translation-specific options are not set.
-    /// </summary>
-    /// <returns>AiRequestOptions configured for translation.</returns>
-    public Agents.AiRequestOptions GetTranslationRequestOptions()
-    {
-        return new Agents.AiRequestOptions
-        {
-            Endpoint = TranslationEndpoint ?? ContentEndpoint,
-            ApiKey = TranslationApiKey ?? ContentApiKey,
-            RequestType = TranslationRequestType ?? ContentRequestType
-        };
-    }
-
-    /// <summary>
-    /// Gets the model to use for translation.
-    /// Falls back to ContentModel if not specified.
-    /// </summary>
-    public string GetTranslationModel()
-    {
-        return string.IsNullOrWhiteSpace(TranslationModel) ? ContentModel : TranslationModel;
     }
 }

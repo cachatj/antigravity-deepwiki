@@ -4,7 +4,6 @@ using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using OpenDeepWiki.EFCore;
 using OpenDeepWiki.Entities;
-using OpenDeepWiki.Services.Notifications;
 using OpenDeepWiki.Services.Wiki;
 
 namespace OpenDeepWiki.Services.Repositories;
@@ -17,7 +16,6 @@ public class IncrementalUpdateService : IIncrementalUpdateService
 {
     private readonly IRepositoryAnalyzer _repositoryAnalyzer;
     private readonly IWikiGenerator _wikiGenerator;
-    private readonly ISubscriberNotificationService _notificationService;
     private readonly IContext _context;
     private readonly IncrementalUpdateOptions _options;
     private readonly ILogger<IncrementalUpdateService> _logger;
@@ -26,7 +24,6 @@ public class IncrementalUpdateService : IIncrementalUpdateService
     public IncrementalUpdateService(
         IRepositoryAnalyzer repositoryAnalyzer,
         IWikiGenerator wikiGenerator,
-        ISubscriberNotificationService notificationService,
         IContext context,
         IOptions<IncrementalUpdateOptions> options,
         ILogger<IncrementalUpdateService> logger,
@@ -34,7 +31,6 @@ public class IncrementalUpdateService : IIncrementalUpdateService
     {
         _repositoryAnalyzer = repositoryAnalyzer;
         _wikiGenerator = wikiGenerator;
-        _notificationService = notificationService;
         _context = context;
         _options = options.Value;
         _logger = logger;
@@ -249,10 +245,6 @@ public class IncrementalUpdateService : IIncrementalUpdateService
             // Update the repository's LastUpdateCheckAt
             repository.LastUpdateCheckAt = DateTime.UtcNow;
             await _context.SaveChangesAsync(cancellationToken);
-
-            // Notify subscribers
-            await NotifySubscribersSafelyAsync(
-                repository, branch, checkResult, cancellationToken);
 
             stopwatch.Stop();
 
@@ -476,39 +468,6 @@ public class IncrementalUpdateService : IIncrementalUpdateService
             _logger.LogWarning(ex,
                 "Failed to cleanup corrupted workspace. Repository: {Org}/{Repo}",
                 repository.OrgName, repository.RepoName);
-        }
-    }
-
-    /// <summary>
-    /// Safely notify subscribers (does not affect the main flow)
-    /// </summary>
-    private async Task NotifySubscribersSafelyAsync(
-        Repository repository,
-        RepositoryBranch branch,
-        UpdateCheckResult checkResult,
-        CancellationToken cancellationToken)
-    {
-        try
-        {
-            var notification = new RepositoryUpdateNotification
-            {
-                RepositoryId = repository.Id,
-                RepositoryName = $"{repository.OrgName}/{repository.RepoName}",
-                BranchName = branch.BranchName,
-                Summary = $"Updated with {checkResult.ChangedFiles?.Length ?? 0} changed files",
-                ChangedFilesCount = checkResult.ChangedFiles?.Length ?? 0,
-                UpdatedAt = DateTime.UtcNow,
-                CommitId = checkResult.CurrentCommitId ?? string.Empty
-            };
-
-            await _notificationService.NotifySubscribersAsync(notification, cancellationToken);
-        }
-        catch (Exception ex)
-        {
-            // Notification failure does not affect the main flow
-            _logger.LogWarning(ex,
-                "Failed to notify subscribers. RepositoryId: {RepositoryId}",
-                repository.Id);
         }
     }
 }

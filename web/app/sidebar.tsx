@@ -4,10 +4,8 @@ import {
     Compass,
     ThumbsUp,
     GitFork,
-    Star,
     Bookmark,
     Building2,
-    AppWindow,
     Zap,
 } from "lucide-react";
 import {
@@ -48,10 +46,8 @@ const itemKeys = [
     { key: "explore", url: "/", icon: Compass, requireAuth: false },
     { key: "recommend", url: "/recommend", icon: ThumbsUp, requireAuth: false },
     { key: "private", url: "/private", icon: GitFork, requireAuth: true },
-    { key: "subscribe", url: "/subscribe", icon: Star, requireAuth: true },
     { key: "bookmarks", url: "/bookmarks", icon: Bookmark, requireAuth: true },
     { key: "organizations", url: "/organizations", icon: Building2, requireAuth: false },
-    { key: "apps", url: "/apps", icon: AppWindow, requireAuth: true },
     { key: "mcp", url: "/mcp", icon: Zap, requireAuth: false },
 ];
 
