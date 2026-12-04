@@ -51,8 +51,12 @@ import {
   triggerRepositoryIncrementalUpdate,
   updateRepositoryDocumentContent,
 } from "@/lib/admin-api";
-import { fetchProcessingLogs, fetchRepoDoc, fetchRepoTree } from "@/lib/repository-api";
-import type { ProcessingLogResponse, RepoDocResponse, RepoTreeNode } from "@/types/repository";
+import { fetchRepoDoc, fetchRepoTree } from "@/lib/repository-api";
+import type { RepoDocResponse, RepoTreeNode } from "@/types/repository";
+import {
+  ProcessingLogsPanel,
+  type ProcessingLogsSummary,
+} from "./_components/processing-logs-panel";
 
 interface DocOption {
   title: string;
@@ -145,7 +149,8 @@ export default function AdminRepositoryManagementPage() {
 
   const [repository, setRepository] = useState<AdminRepository | null>(null);
   const [management, setManagement] = useState<AdminRepositoryManagement | null>(null);
-  const [logs, setLogs] = useState<ProcessingLogResponse | null>(null);
+  const [logBadgeCount, setLogBadgeCount] = useState(0);
+  const [logsReloadKey, setLogsReloadKey] = useState(0);
   const [doc, setDoc] = useState<RepoDocResponse | null>(null);
   const [docOptions, setDocOptions] = useState<DocOption[]>([]);
   const [docTreeNodes, setDocTreeNodes] = useState<RepoTreeNode[]>([]);
@@ -161,7 +166,6 @@ export default function AdminRepositoryManagementPage() {
   const [pageLoading, setPageLoading] = useState(true);
   const [treeLoading, setTreeLoading] = useState(false);
   const [docLoading, setDocLoading] = useState(false);
-  const [logsLoading, setLogsLoading] = useState(false);
   const [syncingStats, setSyncingStats] = useState(false);
   const [regeneratingRepo, setRegeneratingRepo] = useState(false);
   const [regeneratingDoc, setRegeneratingDoc] = useState(false);
@@ -246,16 +250,6 @@ export default function AdminRepositoryManagementPage() {
     };
   }, [management]);
 
-  const logProgress = useMemo(() => {
-    const total = logs?.totalDocuments ?? 0;
-    const completed = logs?.completedDocuments ?? 0;
-    return {
-      total,
-      completed,
-      percent: total > 0 ? Math.min(100, Math.round((completed / total) * 100)) : 0,
-    };
-  }, [logs]);
-
   const selectedLanguageCoverage = useMemo(() => {
     if (!selectedLanguageInfo || selectedLanguageInfo.catalogCount <= 0) return 0;
     return Math.min(
@@ -263,30 +257,6 @@ export default function AdminRepositoryManagementPage() {
       Math.round((selectedLanguageInfo.documentCount / selectedLanguageInfo.catalogCount) * 100)
     );
   }, [selectedLanguageInfo]);
-
-  const processingFlow = useMemo(() => {
-    const steps = [
-      { index: 0, label: t("admin.repositories.management.steps.prepareWorkspace") },
-      { index: 1, label: t("admin.repositories.management.steps.buildCatalog") },
-      { index: 2, label: t("admin.repositories.management.steps.generateDocs") },
-      { index: 3, label: t("admin.repositories.management.steps.archiveComplete") },
-    ];
-    const currentStep = logs?.currentStep ?? -1;
-    const failed = (logs?.statusName ?? "").toLowerCase() === "failed";
-
-    return steps.map((step) => {
-      if (failed && step.index === currentStep) {
-        return { ...step, state: "failed" as const };
-      }
-      if (step.index < currentStep) {
-        return { ...step, state: "done" as const };
-      }
-      if (step.index === currentStep) {
-        return { ...step, state: "active" as const };
-      }
-      return { ...step, state: "pending" as const };
-    });
-  }, [logs, t]);
 
   const incrementalSummary = useMemo(() => {
     const summary = {
@@ -379,19 +349,9 @@ export default function AdminRepositoryManagementPage() {
     }
   }, [repositoryId, t]);
 
-  const loadLogs = useCallback(async () => {
-    if (!repository) return;
-    setLogsLoading(true);
-    try {
-      const logData = await fetchProcessingLogs(repository.orgName, repository.repoName, undefined, 200);
-      setLogs(logData);
-    } catch (error) {
-      console.error("Failed to load logs:", error);
-      toast.error(t("admin.repositories.management.toasts.loadLogsFailed"));
-    } finally {
-      setLogsLoading(false);
-    }
-  }, [repository, t]);
+  const handleLogSummaryChange = useCallback((summary: ProcessingLogsSummary) => {
+    setLogBadgeCount(summary.totalCount);
+  }, []);
 
   const loadTree = useCallback(async () => {
     if (!repository || !selectedBranch || !selectedLanguage) {
@@ -510,12 +470,6 @@ export default function AdminRepositoryManagementPage() {
   }, [selectedBranch]);
 
   useEffect(() => {
-    if (repository) {
-      loadLogs();
-    }
-  }, [repository, loadLogs]);
-
-  useEffect(() => {
     loadTree();
   }, [loadTree]);
 
@@ -575,7 +529,7 @@ export default function AdminRepositoryManagementPage() {
     setRefreshingAll(true);
     try {
       await loadBaseData();
-      await loadLogs();
+      setLogsReloadKey((prev) => prev + 1);
       await loadTree();
     } finally {
       setRefreshingAll(false);
@@ -616,7 +570,7 @@ export default function AdminRepositoryManagementPage() {
       if (result.success) {
         toast.success(result.message || t("admin.repositories.management.toasts.regenerateAllSuccess"));
         await loadBaseData();
-        await loadLogs();
+        setLogsReloadKey((prev) => prev + 1);
       } else {
         toast.error(result.message || t("admin.repositories.management.toasts.regenerateAllFailed"));
       }
@@ -649,7 +603,7 @@ export default function AdminRepositoryManagementPage() {
       if (result.success) {
         toast.success(result.message || t("admin.repositories.management.toasts.regenerateDocSuccess"));
         await loadDoc();
-        await loadLogs();
+        setLogsReloadKey((prev) => prev + 1);
       } else {
         toast.error(result.message || t("admin.repositories.management.toasts.regenerateDocFailed"));
       }
@@ -704,7 +658,7 @@ export default function AdminRepositoryManagementPage() {
             : previous
         );
         setIsEditingDoc(false);
-        await loadLogs();
+        setLogsReloadKey((prev) => prev + 1);
       } else {
         toast.error(result.message || t("admin.repositories.management.toasts.saveDocFailed"));
       }
@@ -957,7 +911,7 @@ export default function AdminRepositoryManagementPage() {
           <TabsTrigger value="logs" className="transition-all data-[state=active]:shadow-sm">
             <History className="mr-2 h-4 w-4" />
             {t("admin.repositories.management.tabs.logs")}
-            <span className="ml-1 rounded bg-muted px-1.5 text-[10px] leading-4">{logs?.logs.length ?? 0}</span>
+            <span className="ml-1 rounded bg-muted px-1.5 text-[10px] leading-4">{logBadgeCount}</span>
           </TabsTrigger>
           <TabsTrigger value="incremental" className="transition-all data-[state=active]:shadow-sm">
             <Zap className="mr-2 h-4 w-4" />
@@ -1204,102 +1158,18 @@ export default function AdminRepositoryManagementPage() {
           </div>
         </TabsContent>
 
-        <TabsContent value="logs" className="mt-4 space-y-4 animate-in fade-in-0 slide-in-from-bottom-2 duration-300">
-          <Card className="p-4 transition-all duration-300 hover:shadow-sm">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="space-y-1">
-                <h3 className="font-semibold">{t("admin.repositories.management.logsTitle")}</h3>
-                {logs && (
-                  <p className="text-xs text-muted-foreground">
-                    {t("admin.repositories.management.currentStepProgress", {
-                      step: logs.currentStepName,
-                      completed: logs.completedDocuments,
-                      total: logs.totalDocuments,
-                    })}
-                  </p>
-                )}
-              </div>
-              <Button variant="outline" onClick={loadLogs} disabled={logsLoading} className="transition-all duration-200">
-                {logsLoading ? <Loader2 className="mr-2 h-4 w-4 animate-spin" /> : <RefreshCw className="mr-2 h-4 w-4" />}
-                {t("admin.repositories.management.refreshLogs")}
-              </Button>
-            </div>
-            <div className="mt-3 rounded-lg border bg-muted/30 p-3">
-              <div className="mb-2 flex items-center justify-between text-xs text-muted-foreground">
-                <span className="inline-flex items-center gap-1">
-                  <Clock3 className="h-3.5 w-3.5" />
-                  {t("admin.repositories.management.logProgress")}
-                </span>
-                <span>{logProgress.completed} / {logProgress.total}</span>
-              </div>
-              <Progress value={logProgress.percent} className="h-2.5" />
-            </div>
-            <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
-              {processingFlow.map((step) => (
-                <div
-                  key={step.index}
-                  className={`rounded-md border px-3 py-2 text-xs transition-all ${
-                    step.state === "done"
-                      ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-700"
-                      : step.state === "active"
-                        ? "border-blue-500/30 bg-blue-500/10 text-blue-700 ring-1 ring-blue-500/20"
-                        : step.state === "failed"
-                          ? "border-red-500/30 bg-red-500/10 text-red-700"
-                          : "text-muted-foreground"
-                  }`}
-                >
-                  <div className="flex items-center justify-between">
-                    <span>{step.label}</span>
-                    <span className="text-[10px]">
-                      {step.state === "done"
-                        ? t("admin.repositories.management.stepState.done")
-                        : step.state === "active"
-                          ? t("admin.repositories.management.stepState.active")
-                          : step.state === "failed"
-                            ? t("admin.repositories.management.stepState.failed")
-                            : t("admin.repositories.management.stepState.pending")}
-                    </span>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </Card>
-
-          <Card className="p-0 overflow-hidden transition-all duration-300 hover:shadow-sm">
-            <div className="max-h-[560px] overflow-auto">
-              <table className="w-full">
-                <thead className="sticky top-0 bg-muted/80 backdrop-blur border-b">
-                  <tr>
-                    <th className="px-4 py-3 text-left text-xs font-medium">{t("admin.repositories.management.logColumns.time")}</th>
-                    <th className="px-4 py-3 text-left text-xs font-medium">{t("admin.repositories.management.logColumns.step")}</th>
-                    <th className="px-4 py-3 text-left text-xs font-medium">{t("admin.repositories.management.logColumns.type")}</th>
-                    <th className="px-4 py-3 text-left text-xs font-medium">{t("admin.repositories.management.logColumns.message")}</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y">
-                  {(logs?.logs ?? []).map((log, index) => (
-                    <tr
-                      key={log.id}
-                      className="animate-in fade-in-0 slide-in-from-bottom-1 transition-colors hover:bg-muted/40"
-                      style={{ animationDelay: `${Math.min(index * 18, 180)}ms` }}
-                    >
-                      <td className="px-4 py-2 text-xs text-muted-foreground whitespace-nowrap">
-                        {new Date(log.createdAt).toLocaleString(dateLocale)}
-                      </td>
-                      <td className="px-4 py-2 text-xs">{log.stepName}</td>
-                      <td className="px-4 py-2 text-xs">
-                        {log.isAiOutput ? <Badge variant="secondary">AI</Badge> : <Badge variant="outline">{t("admin.repositories.management.logTypeSystem")}</Badge>}
-                      </td>
-                      <td className="px-4 py-2 text-xs">{log.message}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-              {(logs?.logs.length ?? 0) === 0 && (
-                <div className="p-8 text-center text-sm text-muted-foreground">{t("admin.repositories.management.noLogs")}</div>
-              )}
-            </div>
-          </Card>
+        <TabsContent
+          value="logs"
+          forceMount
+          className="mt-4 space-y-4 animate-in fade-in-0 slide-in-from-bottom-2 duration-300 data-[state=inactive]:hidden"
+        >
+          <ProcessingLogsPanel
+            owner={repository.orgName}
+            repo={repository.repoName}
+            repositoryStatus={repository.statusText}
+            reloadKey={logsReloadKey}
+            onSummaryChange={handleLogSummaryChange}
+          />
         </TabsContent>
 
         <TabsContent value="incremental" className="mt-4 space-y-4 animate-in fade-in-0 slide-in-from-bottom-2 duration-300">

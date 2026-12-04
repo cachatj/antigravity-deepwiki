@@ -9,6 +9,7 @@ import type {
   UpdateVisibilityRequest,
   UpdateVisibilityResponse,
   ProcessingLogResponse,
+  FetchProcessingLogsOptions,
   GitRepoCheckResponse,
   MindMapResponse
 } from "@/types/repository";
@@ -172,18 +173,50 @@ export async function fetchRepoStatus(owner: string, repo: string): Promise<Repo
 
 
 /**
- * Fetch repository processing logs
+ * Fetch repository processing logs with optional cursor pagination
  */
 export async function fetchProcessingLogs(
   owner: string,
   repo: string,
+  options?: FetchProcessingLogsOptions
+): Promise<ProcessingLogResponse>;
+export async function fetchProcessingLogs(
+  owner: string,
+  repo: string,
   since?: Date,
-  limit: number = 100
+  limit?: number
+): Promise<ProcessingLogResponse>;
+export async function fetchProcessingLogs(
+  owner: string,
+  repo: string,
+  sinceOrOptions?: Date | FetchProcessingLogsOptions,
+  legacyLimit?: number
 ): Promise<ProcessingLogResponse> {
+  const options: FetchProcessingLogsOptions =
+    sinceOrOptions instanceof Date || sinceOrOptions === undefined
+      ? { since: sinceOrOptions, limit: legacyLimit }
+      : sinceOrOptions;
+
   const params = new URLSearchParams();
-  if (since) {
-    params.set("since", since.toISOString());
+  if (options.since !== undefined && options.since !== null) {
+    params.set(
+      "since",
+      options.since instanceof Date ? options.since.toISOString() : options.since
+    );
   }
+  if (options.sinceId) {
+    params.set("sinceId", options.sinceId);
+  }
+  if (options.before !== undefined && options.before !== null) {
+    params.set(
+      "before",
+      options.before instanceof Date ? options.before.toISOString() : options.before
+    );
+  }
+  if (options.beforeId) {
+    params.set("beforeId", options.beforeId);
+  }
+  const limit = options.limit ?? 100;
   params.set("limit", limit.toString());
 
   const queryString = params.toString();

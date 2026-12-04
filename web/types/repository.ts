@@ -148,7 +148,7 @@ export interface ProcessingLogItem {
   stepName: ProcessingStep;
   message: string;
   isAiOutput: boolean;
-  toolName?: string;
+  toolName?: string | null;
   createdAt: string;
 }
 
@@ -159,8 +159,18 @@ export interface ProcessingLogResponse {
   currentStepName: ProcessingStep;
   totalDocuments: number;
   completedDocuments: number;
-  startedAt: string | null;
+  startedAt?: string | null;
+  totalCount?: number;
+  hasMore?: boolean;
   logs: ProcessingLogItem[];
+}
+
+export interface FetchProcessingLogsOptions {
+  since?: Date | string;
+  sinceId?: string;
+  before?: Date | string;
+  beforeId?: string;
+  limit?: number;
 }
 
 // GitHub repo check response
