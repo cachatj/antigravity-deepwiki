@@ -96,7 +96,7 @@ export default function AdminRolesPage() {
       }
       setShowDialog(false);
       fetchData();
-    } catch (error) {
+    } catch {
       toast.error(editingRole ? t('admin.toast.updateFailed') : t('admin.toast.createFailed'));
     }
   };
@@ -108,8 +108,8 @@ export default function AdminRolesPage() {
       toast.success(t('admin.toast.deleteSuccess'));
       setDeleteId(null);
       fetchData();
-    } catch (error: any) {
-      toast.error(error.message || t('admin.toast.deleteFailed'));
+    } catch (error) {
+      toast.error((error instanceof Error && error.message) || t('admin.toast.deleteFailed'));
     }
   };
 

@@ -92,7 +92,6 @@ function ThinkingDisplay({ thinking }: { thinking: string }) {
  * Tool call display component
  */
 function ToolCallDisplay({ toolCall }: { toolCall: ToolCall }) {
-  const t = useTranslations("chat")
   const [isExpanded, setIsExpanded] = React.useState(false)
 
   return (

@@ -102,7 +102,13 @@ export interface UpdateVisibilityResponse {
 }
 
 // Processing log types
-export type ProcessingStep = "Workspace" | "Catalog" | "Content" | "Complete";
+export type ProcessingStep =
+  | "Workspace"
+  | "Catalog"
+  | "Content"
+  | "Translation"
+  | "MindMap"
+  | "Complete";
 
 // Mind map status
 export type MindMapStatus = "Pending" | "Processing" | "Completed" | "Failed";
@@ -139,7 +145,9 @@ export const ProcessingStepMap: Record<number, ProcessingStep> = {
   0: "Workspace",
   1: "Catalog",
   2: "Content",
-  3: "Complete",
+  3: "Translation",
+  4: "MindMap",
+  5: "Complete",
 };
 
 export interface ProcessingLogItem {
@@ -148,7 +156,7 @@ export interface ProcessingLogItem {
   stepName: ProcessingStep;
   message: string;
   isAiOutput: boolean;
-  toolName?: string;
+  toolName?: string | null;
   createdAt: string;
 }
 
@@ -159,8 +167,18 @@ export interface ProcessingLogResponse {
   currentStepName: ProcessingStep;
   totalDocuments: number;
   completedDocuments: number;
-  startedAt: string | null;
+  startedAt?: string | null;
+  totalCount?: number;
+  hasMore?: boolean;
   logs: ProcessingLogItem[];
+}
+
+export interface FetchProcessingLogsOptions {
+  since?: Date | string;
+  sinceId?: string;
+  before?: Date | string;
+  beforeId?: string;
+  limit?: number;
 }
 
 // GitHub repo check response

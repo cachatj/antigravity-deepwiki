@@ -78,7 +78,7 @@ export function ImageUpload({
       try {
         const base64 = await fileToBase64(file)
         newImages.push(base64)
-      } catch (err) {
+      } catch {
         errors.push(t("image.readFailed"))
       }
     }

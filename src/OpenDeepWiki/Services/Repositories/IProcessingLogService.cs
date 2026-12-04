@@ -25,6 +25,9 @@ public interface IProcessingLogService
         string repositoryId,
         DateTime? since = null,
         int limit = 100,
+        DateTime? before = null,
+        string? sinceId = null,
+        string? beforeId = null,
         CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -55,6 +58,16 @@ public class ProcessingLogResponse
     /// Processing start time (timestamp of the first log entry)
     /// </summary>
     public DateTime? StartedAt { get; set; }
+
+    /// <summary>
+    /// Total number of processing logs stored for this repository
+    /// </summary>
+    public int TotalCount { get; set; }
+
+    /// <summary>
+    /// Whether additional logs exist in the queried direction
+    /// </summary>
+    public bool HasMore { get; set; }
 }
 
 /// <summary>

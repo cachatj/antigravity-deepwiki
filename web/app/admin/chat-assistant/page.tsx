@@ -17,7 +17,6 @@ import {
   getChatAssistantConfig,
   updateChatAssistantConfig,
   ChatAssistantConfigOptions,
-  SelectableItem,
 } from "@/lib/admin-api";
 import {
   Loader2,

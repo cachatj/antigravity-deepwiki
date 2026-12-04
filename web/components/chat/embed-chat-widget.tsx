@@ -327,7 +327,7 @@ export function EmbedChatWidget({
                   const errorData = event.data as ErrorInfo
                   throw new Error(errorData.message || 'Chat failed')
                 }
-              } catch (parseError) {
+              } catch {
                 // May be plain text content
                 if (typeof dataStr === 'string' && dataStr.trim()) {
                   assistantContent += dataStr
@@ -680,11 +680,9 @@ export function EmbedChatWidget({
  * Message content component - simple Markdown rendering
  */
 function MessageContent({ content, isDark }: { content: string; isDark: boolean }) {
-  if (!content) return null
-
   // Simple Markdown processing
   const processedContent = React.useMemo(() => {
-    let html = content
+    const html = content
       // Escape HTML
       .replace(/&/g, '&amp;')
       .replace(/</g, '&lt;')
@@ -706,6 +704,8 @@ function MessageContent({ content, isDark }: { content: string; isDark: boolean 
 
     return html
   }, [content, isDark])
+
+  if (!content) return null
 
   return (
     <div 

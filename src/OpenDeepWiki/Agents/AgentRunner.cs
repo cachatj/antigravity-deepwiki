@@ -1,8 +1,31 @@
-﻿using System.Runtime.CompilerServices;
+﻿using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Microsoft.Extensions.AI;
 
 namespace OpenDeepWiki.Agents;
+
+/// <summary>
+/// Event payload delivered immediately before an agent invokes a tool.
+/// </summary>
+public sealed record ToolInvocationEvent(
+    string ToolName,
+    IDictionary<string, object?>? Arguments,
+    int RoundTrip,
+    int CallIndex);
+
+/// <summary>
+/// Event payload delivered immediately after an agent tool invocation completes.
+/// </summary>
+public sealed record ToolCompletedEvent(
+    string ToolName,
+    IDictionary<string, object?>? Arguments,
+    string Result,
+    bool IsError,
+    Exception? Exception,
+    TimeSpan Duration,
+    int RoundTrip,
+    int CallIndex);
 
 /// <summary>
 /// Options for configuring an agent run.
@@ -26,6 +49,22 @@ public class AgentRunOptions
         "Do NOT call any more read/list/search tools. Complete the task NOW using the information you already have. " +
         "If the task requires saving output through a write tool (e.g. WriteDoc, WriteCatalog), call it now with your full final output; " +
         "otherwise reply with your final answer.";
+
+    /// <summary>
+    /// Optional callback invoked right before each tool call executes, with full parsed arguments.
+    /// </summary>
+    public Func<ToolInvocationEvent, CancellationToken, Task>? OnToolInvokingAsync { get; set; }
+
+    /// <summary>
+    /// Optional callback invoked right after each tool call completes, with result, error status, and duration.
+    /// </summary>
+    public Func<ToolCompletedEvent, CancellationToken, Task>? OnToolCompletedAsync { get; set; }
+
+    /// <summary>
+    /// Optional callback invoked when the agent reaches <see cref="MaxRoundTrips"/>.
+    /// Parameters: (maxRoundTrips, isWrapUpTurn, cancellationToken).
+    /// </summary>
+    public Func<int, bool, CancellationToken, Task>? OnBudgetExhaustedAsync { get; set; }
 }
 
 /// <summary>
@@ -61,19 +100,27 @@ public static class AgentRunner
         }
 
         var wrapUpTurnUsed = false;
+        var totalToolCalls = 0;
         for (var round = 0; round <= maxRoundTrips; round++)
         {
             if (round == maxRoundTrips)
             {
                 // Budget exhausted while the model still wanted tools. Give it one last turn to finish.
-                if (options?.BudgetExhaustedReminder is null || wrapUpTurnUsed)
+                var reminder = options?.BudgetExhaustedReminder;
+                if (reminder is null || wrapUpTurnUsed)
                 {
                     Console.WriteLine($"[AgentRunner] Stopping: reached the maximum of {maxRoundTrips} tool round-trips.");
+                    await InvokeCallbackSafelyAsync(
+                        options?.OnBudgetExhaustedAsync,
+                        cb => cb(maxRoundTrips, false, cancellationToken));
                     yield break;
                 }
 
                 Console.WriteLine($"[AgentRunner] Reached {maxRoundTrips} tool round-trips; running one wrap-up turn.");
-                messages.Add(new ChatMessage(ChatRole.User, options.BudgetExhaustedReminder));
+                await InvokeCallbackSafelyAsync(
+                    options?.OnBudgetExhaustedAsync,
+                    cb => cb(maxRoundTrips, true, cancellationToken));
+                messages.Add(new ChatMessage(ChatRole.User, reminder));
                 wrapUpTurnUsed = true;
             }
 
@@ -126,7 +173,17 @@ public static class AgentRunner
             var toolResultMessage = new ChatMessage { Role = ChatRole.Tool };
             foreach (var fc in pendingCalls)
             {
+                totalToolCalls++;
+                var callIndex = totalToolCalls;
+                var roundTrip = round + 1;
+
+                await InvokeCallbackSafelyAsync(
+                    options?.OnToolInvokingAsync,
+                    cb => cb(new ToolInvocationEvent(fc.Name, fc.Arguments, roundTrip, callIndex), cancellationToken));
+
+                var toolStopwatch = Stopwatch.StartNew();
                 object? result;
+                Exception? caughtException = null;
                 try
                 {
                     if (toolMap.TryGetValue(fc.Name, out var func))
@@ -140,9 +197,18 @@ public static class AgentRunner
                         result = $"Error: Unknown function '{fc.Name}'";
                     }
                 }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
+                }
                 catch (Exception ex)
                 {
+                    caughtException = ex;
                     result = $"Error: {ex.Message}";
+                }
+                finally
+                {
+                    toolStopwatch.Stop();
                 }
 
                 // Serialize complex results to JSON string for the model
@@ -150,19 +216,55 @@ public static class AgentRunner
                 {
                     null => "null",
                     string s => s,
+                    JsonElement { ValueKind: JsonValueKind.String } je => je.GetString() ?? string.Empty,
                     _ => JsonSerializer.Serialize(result)
                 };
 
-                if (resultStr.StartsWith("ERROR", StringComparison.OrdinalIgnoreCase))
+                var isError = caughtException != null ||
+                              resultStr.StartsWith("ERROR", StringComparison.OrdinalIgnoreCase);
+
+                if (isError)
                 {
                     Console.WriteLine($"[AgentRunner] Tool '{fc.Name}' returned an error: {(resultStr.Length > 300 ? resultStr[..300] : resultStr)}");
                 }
+
+                await InvokeCallbackSafelyAsync(
+                    options?.OnToolCompletedAsync,
+                    cb => cb(new ToolCompletedEvent(
+                        fc.Name,
+                        fc.Arguments,
+                        resultStr,
+                        isError,
+                        caughtException,
+                        toolStopwatch.Elapsed,
+                        roundTrip,
+                        callIndex), cancellationToken));
 
                 toolResultMessage.Contents.Add(new FunctionResultContent(fc.CallId, resultStr));
             }
             messages.Add(toolResultMessage);
 
             // Continue the loop — re-send to model with updated conversation
+        }
+    }
+
+    private static async Task InvokeCallbackSafelyAsync<TCallback>(
+        TCallback? callback,
+        Func<TCallback, Task> invoker)
+        where TCallback : Delegate
+    {
+        if (callback == null)
+        {
+            return;
+        }
+
+        try
+        {
+            await invoker(callback);
+        }
+        catch
+        {
+            // Observability callbacks must never interrupt tool execution or agent runs
         }
     }
 }

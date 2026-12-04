@@ -116,6 +116,8 @@
         "workspace": "Prepare",
         "catalog": "Catalog",
         "content": "Content",
+        "translation": "Translation",
+        "mindmap": "Mind Map",
         "complete": "Complete"
       }
     },

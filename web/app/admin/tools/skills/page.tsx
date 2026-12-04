@@ -117,7 +117,7 @@ export default function AdminSkillsPage() {
       const detail = await getSkillDetail(config.id);
       setSelectedDetail(detail);
       setDetailDialog(true);
-    } catch (error) {
+    } catch {
       toast.error(t('admin.toast.fetchDetailFailed'));
     }
   };
@@ -129,7 +129,7 @@ export default function AdminSkillsPage() {
       toast.success(t('admin.toast.deleteSuccess'));
       setDeleteId(null);
       fetchData();
-    } catch (error) {
+    } catch {
       toast.error(t('admin.toast.deleteFailed'));
     }
   };
@@ -139,7 +139,7 @@ export default function AdminSkillsPage() {
       await updateSkillConfig(config.id, { isActive: !config.isActive });
       toast.success(config.isActive ? t('admin.skills.disabled') : t('admin.skills.enabled'));
       fetchData();
-    } catch (error) {
+    } catch {
       toast.error(t('admin.toast.operationFailed'));
     }
   };
@@ -149,7 +149,7 @@ export default function AdminSkillsPage() {
       await refreshSkills();
       toast.success(t('admin.toast.refreshSuccess'));
       fetchData();
-    } catch (error) {
+    } catch {
       toast.error(t('admin.toast.refreshFailed'));
     }
   };

@@ -89,6 +89,8 @@ public class RepositoryProcessingWorker(
                 break;
             }
 
+            var wasPreviouslyProcessing = repository.Status == RepositoryStatus.Processing;
+
             // Clear old processing logs
             if (processingLogService != null)
             {
@@ -110,8 +112,16 @@ public class RepositoryProcessingWorker(
             // Log processing start
             if (processingLogService != null)
             {
-                await processingLogService.LogAsync(repository.Id, ProcessingStep.Workspace, 
-                    $"Starting repository processing: {repository.OrgName}/{repository.RepoName}", cancellationToken: stoppingToken);
+                var sourceKind = ProcessingLogFormatter.IsLocalSource(repository.GitUrl)
+                    ? "local directory"
+                    : "remote git";
+                var safeUrl = ProcessingLogFormatter.RedactUrl(repository.GitUrl);
+                var startMessage = wasPreviouslyProcessing
+                    ? $"[Recreate] Resuming interrupted processing for {repository.OrgName}/{repository.RepoName} (source: {sourceKind} {safeUrl})"
+                    : $"Starting repository processing: {repository.OrgName}/{repository.RepoName} (source: {sourceKind} {safeUrl})";
+
+                await processingLogService.LogAsync(repository.Id, ProcessingStep.Workspace,
+                    startMessage, cancellationToken: stoppingToken);
             }
 
             var stopwatch = Stopwatch.StartNew();
@@ -139,8 +149,9 @@ public class RepositoryProcessingWorker(
                 // Log completion
                 if (processingLogService != null)
                 {
-                    await processingLogService.LogAsync(repository.Id, ProcessingStep.Complete, 
-                        $"Repository processing completed, total time: {stopwatch.ElapsedMilliseconds}ms", cancellationToken: stoppingToken);
+                    await processingLogService.LogAsync(repository.Id, ProcessingStep.Complete,
+                        $"Repository processing completed for {repository.OrgName}/{repository.RepoName} in {ProcessingLogFormatter.FormatDuration(stopwatch.Elapsed)}",
+                        cancellationToken: stoppingToken);
                 }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
@@ -150,6 +161,12 @@ public class RepositoryProcessingWorker(
                 logger.LogWarning(
                     "Repository processing cancelled. RepositoryId: {RepositoryId}, Repository: {Org}/{Repo}, Duration: {Duration}ms",
                     repository.Id, repository.OrgName, repository.RepoName, stopwatch.ElapsedMilliseconds);
+                if (processingLogService != null)
+                {
+                    await processingLogService.LogAsync(repository.Id, ProcessingStep.Workspace,
+                        $"[Retry] Repository processing interrupted by shutdown after {ProcessingLogFormatter.FormatDuration(stopwatch.Elapsed)}; reset to Pending for retry",
+                        cancellationToken: CancellationToken.None);
+                }
                 throw;
             }
             catch (Exception ex)
@@ -164,8 +181,9 @@ public class RepositoryProcessingWorker(
                 // Log failure
                 if (processingLogService != null)
                 {
-                    await processingLogService.LogAsync(repository.Id, ProcessingStep.Content, 
-                        $"Processing failed: {ex.Message}", cancellationToken: stoppingToken);
+                    await processingLogService.LogAsync(repository.Id, ProcessingStep.Content,
+                        $"[Error] Repository processing failed for {repository.OrgName}/{repository.RepoName} after {ProcessingLogFormatter.FormatDuration(stopwatch.Elapsed)}: {ProcessingLogFormatter.FormatExceptionSummary(ex)}",
+                        cancellationToken: stoppingToken);
                 }
             }
 
@@ -196,12 +214,25 @@ public class RepositoryProcessingWorker(
             logger.LogWarning(
                 "No branches found for repository. RepositoryId: {RepositoryId}, Repository: {Org}/{Repo}",
                 repository.Id, repository.OrgName, repository.RepoName);
+            if (processingLogService != null)
+            {
+                await processingLogService.LogAsync(repository.Id, ProcessingStep.Workspace,
+                    $"[Skipped] No branches configured for {repository.OrgName}/{repository.RepoName}; skipping processing",
+                    cancellationToken: stoppingToken);
+            }
             return;
         }
 
         logger.LogInformation(
             "Found {BranchCount} branches to process for repository {Org}/{Repo}",
             branches.Count, repository.OrgName, repository.RepoName);
+
+        if (processingLogService != null)
+        {
+            await processingLogService.LogAsync(repository.Id, ProcessingStep.Workspace,
+                $"Found {branches.Count} branch(es) to process: {string.Join(", ", branches.Select(b => b.BranchName))}",
+                cancellationToken: stoppingToken);
+        }
 
         foreach (var branch in branches)
         {
@@ -231,6 +262,11 @@ public class RepositoryProcessingWorker(
         CancellationToken stoppingToken)
     {
         var branchStopwatch = Stopwatch.StartNew();
+        var workspaceStopwatch = Stopwatch.StartNew();
+        var isLocalSource = ProcessingLogFormatter.IsLocalSource(repository.GitUrl);
+        var sourceKind = isLocalSource ? "local directory" : "git clone/pull";
+        var shortPrevCommit = ProcessingLogFormatter.ShortCommit(branch.LastCommitId);
+
         logger.LogInformation(
             "Starting branch processing. BranchId: {BranchId}, Branch: {BranchName}, Repository: {Org}/{Repo}, LastCommitId: {LastCommitId}",
             branch.Id, branch.BranchName, repository.OrgName, repository.RepoName, branch.LastCommitId ?? "none");
@@ -238,8 +274,9 @@ public class RepositoryProcessingWorker(
         // Log workspace preparation
         if (processingLogService != null)
         {
-            await processingLogService.LogAsync(repository.Id, ProcessingStep.Workspace, 
-                $"Preparing workspace, branch: {branch.BranchName}", cancellationToken: stoppingToken);
+            await processingLogService.LogAsync(repository.Id, ProcessingStep.Workspace,
+                $"Preparing workspace for branch '{branch.BranchName}' ({sourceKind}, previous commit: {shortPrevCommit})",
+                cancellationToken: stoppingToken);
         }
 
         // Prepare workspace with previous commit ID for incremental updates
@@ -248,7 +285,9 @@ public class RepositoryProcessingWorker(
             branch.BranchName,
             branch.LastCommitId,
             stoppingToken);
+        workspaceStopwatch.Stop();
 
+        var shortCommit = ProcessingLogFormatter.ShortCommit(workspace.CommitId);
         logger.LogDebug(
             "Workspace prepared. WorkingDirectory: {WorkingDirectory}, CurrentCommit: {CurrentCommit}, PreviousCommit: {PreviousCommit}, IsIncremental: {IsIncremental}",
             workspace.WorkingDirectory, workspace.CommitId, workspace.PreviousCommitId ?? "none", workspace.IsIncremental);
@@ -256,8 +295,15 @@ public class RepositoryProcessingWorker(
         // Log workspace preparation complete
         if (processingLogService != null)
         {
-            await processingLogService.LogAsync(repository.Id, ProcessingStep.Workspace, 
-                $"Workspace preparation complete, Commit: {workspace.CommitId[..Math.Min(7, workspace.CommitId.Length)]}", cancellationToken: stoppingToken);
+            var workspaceMode = isLocalSource
+                ? "local directory"
+                : workspace.IsIncremental
+                    ? $"git pull (prev {shortPrevCommit})"
+                    : "git clone";
+
+            await processingLogService.LogAsync(repository.Id, ProcessingStep.Workspace,
+                $"Workspace ready for branch '{branch.BranchName}': commit {shortCommit} ({workspaceMode}) in {ProcessingLogFormatter.FormatDuration(workspaceStopwatch.Elapsed)}",
+                cancellationToken: stoppingToken);
         }
 
         // Detect and update repository primary programming language (only on first processing or if empty)
@@ -294,12 +340,25 @@ public class RepositoryProcessingWorker(
                 logger.LogWarning(
                     "No languages found for branch. BranchId: {BranchId}, Branch: {BranchName}",
                     branch.Id, branch.BranchName);
+                if (processingLogService != null)
+                {
+                    await processingLogService.LogAsync(repository.Id, ProcessingStep.Workspace,
+                        $"[Skipped] No languages configured for branch '{branch.BranchName}'; skipping wiki generation",
+                        cancellationToken: stoppingToken);
+                }
                 return;
             }
 
             logger.LogInformation(
                 "Found {LanguageCount} languages to process for branch {BranchName}: {Languages}",
                 languages.Count, branch.BranchName, string.Join(", ", languages.Select(l => l.LanguageCode)));
+
+            if (processingLogService != null)
+            {
+                await processingLogService.LogAsync(repository.Id, ProcessingStep.Workspace,
+                    $"Processing {languages.Count} language(s) for branch '{branch.BranchName}': {string.Join(", ", languages.Select(l => l.LanguageCode))}",
+                    cancellationToken: stoppingToken);
+            }
 
             // Check if this is an incremental update
             var isIncremental = workspace.IsIncremental && 
@@ -320,10 +379,25 @@ public class RepositoryProcessingWorker(
                     workspace.PreviousCommitId,
                     workspace.CommitId);
 
+                if (processingLogService != null)
+                {
+                    var modeMessage = changedFiles.Length > 0
+                        ? $"Incremental update detected for branch '{branch.BranchName}': {changedFiles.Length} changed file(s) ({shortPrevCommit}..{shortCommit}) - {ProcessingLogFormatter.FormatChangedFilesPreview(changedFiles)}"
+                        : $"Branch '{branch.BranchName}' commit changed ({shortPrevCommit}..{shortCommit}) with 0 tracked file diffs; running full wiki generation";
+                    await processingLogService.LogAsync(repository.Id, ProcessingStep.Workspace,
+                        modeMessage, cancellationToken: stoppingToken);
+                }
+
                 if (changedFiles.Length > 0 && changedFiles.Length <= 20)
                 {
                     logger.LogDebug("Changed files: {ChangedFiles}", string.Join(", ", changedFiles));
                 }
+            }
+            else if (workspace.IsIncremental && processingLogService != null)
+            {
+                await processingLogService.LogAsync(repository.Id, ProcessingStep.Workspace,
+                    $"Branch '{branch.BranchName}' unchanged at commit {shortCommit}; running full wiki generation",
+                    cancellationToken: stoppingToken);
             }
 
             foreach (var language in languages)

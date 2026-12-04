@@ -11,6 +11,8 @@ import {
   GitBranch,
   FileCode,
   Brain,
+  Languages,
+  Network,
   Sparkles,
   Terminal,
   Wrench,
@@ -67,6 +69,8 @@ const processingSteps: { id: ProcessingStep; icon: typeof GitBranch; labelKey: s
   { id: "Workspace", icon: GitBranch, labelKey: "workspace" },
   { id: "Catalog", icon: FileCode, labelKey: "catalog" },
   { id: "Content", icon: Brain, labelKey: "content" },
+  { id: "Translation", icon: Languages, labelKey: "translation" },
+  { id: "MindMap", icon: Network, labelKey: "mindmap" },
   { id: "Complete", icon: CheckCircle2, labelKey: "complete" },
 ];
 
@@ -361,7 +365,7 @@ export function RepositoryProcessingStatus({
               <div className="text-xs text-muted-foreground mb-2">
                 {t("home.repository.status.processingSteps") || "Processing Steps"}
               </div>
-              <div className="grid grid-cols-4 gap-1.5">
+              <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
                 {processingSteps.map((step, index) => {
                   const StepIcon = step.icon;
                   const isActive = index === currentStepIndex;

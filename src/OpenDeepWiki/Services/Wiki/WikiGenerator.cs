@@ -125,7 +125,11 @@ public class WikiGenerator : IWikiGenerator
         branchLanguage.MindMapStatus = MindMapStatus.Processing;
         await _context.SaveChangesAsync(cancellationToken);
 
-        await LogProcessingAsync(ProcessingStep.Catalog, $"Starting project architecture mind map generation ({branchLanguage.LanguageCode})", cancellationToken);
+        var shortCommit = ProcessingLogFormatter.ShortCommit(workspace.CommitId);
+        await LogProcessingAsync(
+            ProcessingStep.MindMap,
+            $"Starting architecture mind map generation ({branchLanguage.LanguageCode}) for {workspace.Organization}/{workspace.RepositoryName}@{workspace.BranchName} (commit {shortCommit}, model: {_options.CatalogModel})",
+            cancellationToken);
 
         try
         {
@@ -134,6 +138,11 @@ public class WikiGenerator : IWikiGenerator
             var repoContext = await CollectRepositoryContextAsync(workspace.WorkingDirectory, cancellationToken);
             _logger.LogDebug("Repository context collected. ProjectType: {ProjectType}, EntryPoints: {EntryPoints}",
                 repoContext.ProjectType, string.Join(", ", repoContext.EntryPoints));
+
+            await LogProcessingAsync(
+                ProcessingStep.MindMap,
+                $"[mindmap] Repository context ready: projectType={repoContext.ProjectType}, keyFiles={repoContext.KeyFiles.Count}, entryPoints={ProcessingLogFormatter.FormatChangedFilesPreview(repoContext.EntryPoints, 4)}",
+                cancellationToken);
 
             _logger.LogDebug("Loading mindmap-generator prompt template");
             var prompt = await _promptPlugin.LoadPromptAsync(
@@ -175,16 +184,22 @@ Remember to call WriteMindMapAsync with the complete mind map content.";
                 userMessage,
                 tools,
                 "MindMapGeneration",
-                ProcessingStep.Catalog,
-                cancellationToken);
+                ProcessingStep.MindMap,
+                cancellationToken,
+                contextLabel: "mindmap");
 
             stopwatch.Stop();
+            var mindMapContent = branchLanguage.MindMapContent;
+            var mindMapNodes = ProcessingLogFormatter.CountMindMapNodes(mindMapContent);
+            var mindMapSize = ProcessingLogFormatter.FormatContentSize(mindMapContent?.Length ?? 0);
+
             _logger.LogInformation(
                 "Mind map generation completed successfully. Repository: {Org}/{Repo}, Language: {Language}, Duration: {Duration}ms",
                 workspace.Organization, workspace.RepositoryName, branchLanguage.LanguageCode, stopwatch.ElapsedMilliseconds);
 
-            await LogProcessingAsync(ProcessingStep.Catalog,
-                $"Project architecture mind map generation completed, took {stopwatch.ElapsedMilliseconds}ms",
+            await LogProcessingAsync(
+                ProcessingStep.MindMap,
+                $"Architecture mind map generation completed ({branchLanguage.LanguageCode}): {mindMapNodes} nodes ({mindMapSize}) in {ProcessingLogFormatter.FormatDuration(stopwatch.Elapsed)}",
                 cancellationToken);
         }
         catch (Exception ex)
@@ -193,6 +208,11 @@ Remember to call WriteMindMapAsync with the complete mind map content.";
             _logger.LogError(ex,
                 "Mind map generation failed. Repository: {Org}/{Repo}, Language: {Language}, Duration: {Duration}ms",
                 workspace.Organization, workspace.RepositoryName, branchLanguage.LanguageCode, stopwatch.ElapsedMilliseconds);
+
+            await LogProcessingAsync(
+                ProcessingStep.MindMap,
+                $"[Error] [mindmap] Architecture mind map generation failed ({branchLanguage.LanguageCode}) after {ProcessingLogFormatter.FormatDuration(stopwatch.Elapsed)}: {ProcessingLogFormatter.FormatExceptionSummary(ex)}",
+                cancellationToken);
 
             // Update status to failed
             branchLanguage.MindMapStatus = MindMapStatus.Failed;
@@ -214,8 +234,12 @@ Remember to call WriteMindMapAsync with the complete mind map content.";
             workspace.Organization, workspace.RepositoryName,
             workspace.BranchName, branchLanguage.LanguageCode, branchLanguage.Id);
 
+        var shortCommit = ProcessingLogFormatter.ShortCommit(workspace.CommitId);
         // Log catalog generation start
-        await LogProcessingAsync(ProcessingStep.Catalog, $"Starting catalog structure generation ({branchLanguage.LanguageCode})", cancellationToken);
+        await LogProcessingAsync(
+            ProcessingStep.Catalog,
+            $"Starting catalog structure generation ({branchLanguage.LanguageCode}) for {workspace.Organization}/{workspace.RepositoryName}@{workspace.BranchName} (commit {shortCommit}, model: {_options.CatalogModel})",
+            cancellationToken);
 
         try
         {
@@ -224,6 +248,11 @@ Remember to call WriteMindMapAsync with the complete mind map content.";
             var repoContext = await CollectRepositoryContextAsync(workspace.WorkingDirectory, cancellationToken);
             _logger.LogDebug("Repository context collected. ProjectType: {ProjectType}, EntryPoints: {EntryPoints}", 
                 repoContext.ProjectType, string.Join(", ", repoContext.EntryPoints));
+
+            await LogProcessingAsync(
+                ProcessingStep.Catalog,
+                $"[catalog] Repository context ready: projectType={repoContext.ProjectType}, keyFiles={repoContext.KeyFiles.Count}, entryPoints={ProcessingLogFormatter.FormatChangedFilesPreview(repoContext.EntryPoints, 4)}",
+                cancellationToken);
 
             _logger.LogDebug("Loading catalog-generator prompt template");
             var prompt = await _promptPlugin.LoadPromptAsync(
@@ -261,6 +290,7 @@ Execute the workflow now. Read entry point files to understand the architecture,
             // Gemini occasionally returns an empty turn (no text, no tool call). An empty catalog
             // makes the whole run a silent no-op, so verify and retry a few times.
             const int maxCatalogAttempts = 3;
+            string writtenCatalog = string.Empty;
             for (var catalogAttempt = 1; catalogAttempt <= maxCatalogAttempts; catalogAttempt++)
             {
                 var attemptMessage = catalogAttempt == 1
@@ -280,9 +310,10 @@ You MUST call the WriteCatalog tool with the complete catalog JSON. Do not finis
                     tools,
                     "CatalogGeneration",
                     ProcessingStep.Catalog,
-                    cancellationToken);
+                    cancellationToken,
+                    contextLabel: "catalog");
 
-                var writtenCatalog = await catalogStorage.GetCatalogJsonAsync(cancellationToken);
+                writtenCatalog = await catalogStorage.GetCatalogJsonAsync(cancellationToken);
                 if (GetAllCatalogPaths(writtenCatalog).Count > 0)
                 {
                     break;
@@ -291,24 +322,35 @@ You MUST call the WriteCatalog tool with the complete catalog JSON. Do not finis
                 _logger.LogWarning(
                     "Catalog agent finished without writing any catalog items. Repository: {Org}/{Repo}, Attempt: {Attempt}/{Max}",
                     workspace.Organization, workspace.RepositoryName, catalogAttempt, maxCatalogAttempts);
-                await LogProcessingAsync(ProcessingStep.Catalog,
-                    $"Agent finished without writing a catalog (attempt {catalogAttempt}/{maxCatalogAttempts})",
-                    cancellationToken);
 
-                if (catalogAttempt == maxCatalogAttempts)
+                if (catalogAttempt < maxCatalogAttempts)
                 {
+                    await LogProcessingAsync(
+                        ProcessingStep.Catalog,
+                        $"[Retry] [catalog] Agent finished without writing catalog items (attempt {catalogAttempt}/{maxCatalogAttempts}); retrying with mandatory WriteCatalog reminder",
+                        cancellationToken);
+                }
+                else
+                {
+                    await LogProcessingAsync(
+                        ProcessingStep.Catalog,
+                        $"[Error] [catalog] Catalog generation produced no items after {maxCatalogAttempts} attempts (agent never saved a non-empty catalog)",
+                        cancellationToken);
+
                     throw new InvalidOperationException(
                         $"Catalog generation produced no items after {maxCatalogAttempts} attempts");
                 }
             }
 
             stopwatch.Stop();
+            var (leafPages, totalNodes) = ProcessingLogFormatter.CountCatalogStats(writtenCatalog);
             _logger.LogInformation(
-                "Catalog generation completed successfully. Repository: {Org}/{Repo}, Language: {Language}, Duration: {Duration}ms",
-                workspace.Organization, workspace.RepositoryName, branchLanguage.LanguageCode, stopwatch.ElapsedMilliseconds);
+                "Catalog generation completed successfully. Repository: {Org}/{Repo}, Language: {Language}, PlannedPages: {LeafPages}, TotalNodes: {TotalNodes}, Duration: {Duration}ms",
+                workspace.Organization, workspace.RepositoryName, branchLanguage.LanguageCode, leafPages, totalNodes, stopwatch.ElapsedMilliseconds);
 
-            await LogProcessingAsync(ProcessingStep.Catalog, 
-                $"Catalog structure generation completed, took {stopwatch.ElapsedMilliseconds}ms", 
+            await LogProcessingAsync(
+                ProcessingStep.Catalog,
+                $"Catalog structure generation completed ({branchLanguage.LanguageCode}): planned {leafPages} documents ({totalNodes} catalog nodes) in {ProcessingLogFormatter.FormatDuration(stopwatch.Elapsed)}",
                 cancellationToken);
         }
         catch (Exception ex)
@@ -317,6 +359,10 @@ You MUST call the WriteCatalog tool with the complete catalog JSON. Do not finis
             _logger.LogError(ex,
                 "Catalog generation failed. Repository: {Org}/{Repo}, Language: {Language}, Duration: {Duration}ms",
                 workspace.Organization, workspace.RepositoryName, branchLanguage.LanguageCode, stopwatch.ElapsedMilliseconds);
+            await LogProcessingAsync(
+                ProcessingStep.Catalog,
+                $"[Error] [catalog] Catalog structure generation failed ({branchLanguage.LanguageCode}) after {ProcessingLogFormatter.FormatDuration(stopwatch.Elapsed)}: {ProcessingLogFormatter.FormatExceptionSummary(ex)}",
+                cancellationToken);
             throw;
         }
     }
@@ -335,7 +381,10 @@ You MUST call the WriteCatalog tool with the complete catalog JSON. Do not finis
             workspace.BranchName, branchLanguage.LanguageCode);
 
         // Log document generation start
-        await LogProcessingAsync(ProcessingStep.Content, $"Starting document content generation ({branchLanguage.LanguageCode})", cancellationToken);
+        await LogProcessingAsync(
+            ProcessingStep.Content,
+            $"Starting document content generation ({branchLanguage.LanguageCode}) for {workspace.Organization}/{workspace.RepositoryName}@{workspace.BranchName} (model: {_options.ContentModel})",
+            cancellationToken);
 
         // Get all catalog items that need content generation
         var catalogStorage = new CatalogStorage(_context, branchLanguage.Id);
@@ -347,9 +396,19 @@ You MUST call the WriteCatalog tool with the complete catalog JSON. Do not finis
             "Found {Count} catalog items to generate content for. Repository: {Org}/{Repo}, ParallelCount: {ParallelCount}",
             catalogItems.Count, workspace.Organization, workspace.RepositoryName, parallelCount);
 
-        await LogProcessingAsync(ProcessingStep.Content, $"Found {catalogItems.Count} documents to generate, parallelism: {parallelCount}", cancellationToken);
+        await LogProcessingAsync(
+            ProcessingStep.Content,
+            $"Found {catalogItems.Count} documents to generate (parallelism: {parallelCount}, maxRetries: {_options.PageRetries}, timeout: {_options.DocumentGenerationTimeoutMinutes}m)",
+            cancellationToken);
 
-        if (catalogItems.Count > 0)
+        if (catalogItems.Count == 0)
+        {
+            await LogProcessingAsync(
+                ProcessingStep.Content,
+                $"[Skipped] No leaf documents found in catalog for {branchLanguage.LanguageCode}; skipping content generation",
+                cancellationToken);
+        }
+        else
         {
             _logger.LogDebug("Catalog items to process: {Items}",
                 string.Join(", ", catalogItems.Select(i => $"{i.Path}:{i.Title}")));
@@ -357,6 +416,7 @@ You MUST call the WriteCatalog tool with the complete catalog JSON. Do not finis
 
         var successCount = 0;
         var failCount = 0;
+        var skippedCount = 0;
         var startedCount = 0;
         var completedCount = 0;
 
@@ -370,13 +430,34 @@ You MUST call the WriteCatalog tool with the complete catalog JSON. Do not finis
         await Parallel.ForEachAsync(catalogItems, parallelOptions, async (item, ct) =>
         {
             var startedIndex = Interlocked.Increment(ref startedCount);
+            var docLabel = ProcessingLogFormatter.FormatDocLabel(item.Title, item.Path);
+            var pageStopwatch = Stopwatch.StartNew();
             var completionStatus = "success";
+            var completionDetail = string.Empty;
             var shouldLogCompletion = false;
             var maxPageAttempts = 1 + Math.Max(0, _options.PageRetries);
 
+            if (string.IsNullOrWhiteSpace(item.Path))
+            {
+                Interlocked.Increment(ref skippedCount);
+                var skippedIndex = Interlocked.Increment(ref completedCount);
+                await LogProcessingAsync(
+                    ProcessingStep.Content,
+                    $"[Skipped] Skipping catalog item with missing path: {docLabel}",
+                    ct);
+                await LogProcessingAsync(
+                    ProcessingStep.Content,
+                    $"Document completed ({skippedIndex}/{catalogItems.Count}): {docLabel} - [Skipped] missing catalog path",
+                    ct);
+                return;
+            }
+
             try
             {
-                await LogProcessingAsync(ProcessingStep.Content, $"Starting document generation ({startedIndex}/{catalogItems.Count}): {item.Title}", ct);
+                await LogProcessingAsync(
+                    ProcessingStep.Content,
+                    $"Starting document generation ({startedIndex}/{catalogItems.Count}): {docLabel}",
+                    ct);
 
                 for (var pageAttempt = 1; pageAttempt <= maxPageAttempts; pageAttempt++)
                 {
@@ -389,9 +470,10 @@ You MUST call the WriteCatalog tool with the complete catalog JSON. Do not finis
 
                     try
                     {
+                        (int ContentLength, int SourceFileCount) docStats;
                         try
                         {
-                            await GenerateDocumentContentAsync(
+                            docStats = await GenerateDocumentContentAsync(
                                     workspace, branchLanguage, item.Path, item.Title, linkedCts.Token)
                                 .WaitAsync(generationTimeout, ct);
                         }
@@ -403,6 +485,7 @@ You MUST call the WriteCatalog tool with the complete catalog JSON. Do not finis
 
                         Interlocked.Increment(ref successCount);
                         shouldLogCompletion = true;
+                        completionDetail = $"{ProcessingLogFormatter.FormatContentSize(docStats.ContentLength)}, {docStats.SourceFileCount} source files";
 
                         _logger.LogDebug(
                             "Document generated successfully. Path: {Path}, Title: {Title}, Attempt: {Attempt}/{MaxAttempts}, Progress: {Current}/{Total}",
@@ -417,13 +500,14 @@ You MUST call the WriteCatalog tool with the complete catalog JSON. Do not finis
                     catch (Exception ex) when (pageAttempt < maxPageAttempts && IsRetryablePageFailure(ex, ct))
                     {
                         var delayMs = ComputePageRetryDelayMs(pageAttempt, ex);
+                        var errorSummary = ProcessingLogFormatter.FormatExceptionSummary(ex);
                         _logger.LogWarning(
                             ex,
                             "Page generation attempt {Attempt}/{MaxAttempts} failed with transient error. Retrying in {DelayMs}ms. Path: {Path}, Title: {Title}",
                             pageAttempt, maxPageAttempts, delayMs, item.Path, item.Title);
                         await LogProcessingAsync(
                             ProcessingStep.Content,
-                            $"Retrying document ({pageAttempt}/{_options.PageRetries}) in {delayMs}ms: {item.Title} - {ex.Message}",
+                            $"[Retry] [{item.Path}] Page generation failed for {docLabel} (attempt {pageAttempt}/{maxPageAttempts}); retrying in {ProcessingLogFormatter.FormatDuration(TimeSpan.FromMilliseconds(delayMs))} - {errorSummary}",
                             ct);
 
                         await Task.Delay(delayMs, ct);
@@ -448,7 +532,10 @@ You MUST call the WriteCatalog tool with the complete catalog JSON. Do not finis
                 _logger.LogError(
                     "Document generation hard timeout after {Timeout} minutes. Path: {Path}, Title: {Title}, Repository: {Org}/{Repo}",
                     _options.DocumentGenerationTimeoutMinutes, item.Path, item.Title, workspace.Organization, workspace.RepositoryName);
-                await LogProcessingAsync(ProcessingStep.Content, $"Document generation timed out ({_options.DocumentGenerationTimeoutMinutes} minutes): {item.Title}", ct);
+                await LogProcessingAsync(
+                    ProcessingStep.Content,
+                    $"[Error] [{item.Path}] Document generation timed out after {_options.DocumentGenerationTimeoutMinutes}m for {docLabel} (exhausted {maxPageAttempts} attempt(s))",
+                    ct);
             }
             catch (OperationCanceledException)
             {
@@ -459,27 +546,40 @@ You MUST call the WriteCatalog tool with the complete catalog JSON. Do not finis
                 _logger.LogError(
                     "Document generation timed out after {Timeout} minutes. Path: {Path}, Title: {Title}, Repository: {Org}/{Repo}",
                     _options.DocumentGenerationTimeoutMinutes, item.Path, item.Title, workspace.Organization, workspace.RepositoryName);
-                await LogProcessingAsync(ProcessingStep.Content, $"Document generation timed out ({_options.DocumentGenerationTimeoutMinutes} minutes): {item.Title}", ct);
+                await LogProcessingAsync(
+                    ProcessingStep.Content,
+                    $"[Error] [{item.Path}] Document generation timed out after {_options.DocumentGenerationTimeoutMinutes}m for {docLabel} (exhausted {maxPageAttempts} attempt(s))",
+                    ct);
             }
             catch (Exception ex)
             {
                 Interlocked.Increment(ref failCount);
                 completionStatus = "failed";
                 shouldLogCompletion = true;
+                var errorSummary = ProcessingLogFormatter.FormatExceptionSummary(ex);
                 _logger.LogError(ex,
                     "Failed to generate document after {MaxAttempts} attempt(s). Path: {Path}, Title: {Title}, Repository: {Org}/{Repo}",
                     maxPageAttempts, item.Path, item.Title, workspace.Organization, workspace.RepositoryName);
-                await LogProcessingAsync(ProcessingStep.Content, $"Document generation failed: {item.Title} - {ex.Message}", ct);
+                await LogProcessingAsync(
+                    ProcessingStep.Content,
+                    $"[Error] [{item.Path}] Document generation failed for {docLabel} after {maxPageAttempts} attempt(s): {errorSummary}",
+                    ct);
                 // Continue with other documents - don't throw
             }
             finally
             {
+                pageStopwatch.Stop();
                 if (shouldLogCompletion)
                 {
                     var completedIndex = Interlocked.Increment(ref completedCount);
+                    var elapsedText = ProcessingLogFormatter.FormatDuration(pageStopwatch.Elapsed);
+                    var completionMessage = completionStatus == "success"
+                        ? $"Document completed ({completedIndex}/{catalogItems.Count}): {docLabel} in {elapsedText} ({completionDetail})"
+                        : $"Document completed ({completedIndex}/{catalogItems.Count}): {docLabel} - [Error] {completionStatus} after {elapsedText}";
+
                     await LogProcessingAsync(
                         ProcessingStep.Content,
-                        $"Document completed ({completedIndex}/{catalogItems.Count}): {item.Title} - {completionStatus}",
+                        completionMessage,
                         ct);
                 }
             }
@@ -487,11 +587,14 @@ You MUST call the WriteCatalog tool with the complete catalog JSON. Do not finis
 
         stopwatch.Stop();
         _logger.LogInformation(
-            "Document generation completed. Repository: {Org}/{Repo}, Language: {Language}, Success: {SuccessCount}, Failed: {FailCount}, Duration: {Duration}ms",
+            "Document generation completed. Repository: {Org}/{Repo}, Language: {Language}, Success: {SuccessCount}, Failed: {FailCount}, Skipped: {SkippedCount}, Duration: {Duration}ms",
             workspace.Organization, workspace.RepositoryName, branchLanguage.LanguageCode,
-            successCount, failCount, stopwatch.ElapsedMilliseconds);
+            successCount, failCount, skippedCount, stopwatch.ElapsedMilliseconds);
 
-        await LogProcessingAsync(ProcessingStep.Content, $"Document generation completed, success: {successCount}, failed: {failCount}, took: {stopwatch.ElapsedMilliseconds}ms", cancellationToken);
+        await LogProcessingAsync(
+            ProcessingStep.Content,
+            $"Document generation completed: {successCount} succeeded, {failCount} failed, {skippedCount} skipped out of {catalogItems.Count} in {ProcessingLogFormatter.FormatDuration(stopwatch.Elapsed)}",
+            cancellationToken);
     }
 
     /// <inheritdoc />
@@ -517,29 +620,47 @@ You MUST call the WriteCatalog tool with the complete catalog JSON. Do not finis
 
         if (catalog == null)
         {
+            await LogProcessingAsync(
+                ProcessingStep.Content,
+                $"[Error] [{normalizedPath}] Cannot regenerate document: catalog node not found for language '{branchLanguage.LanguageCode}'",
+                cancellationToken);
             throw new InvalidOperationException($"Catalog not found for path: {normalizedPath}");
         }
 
         var catalogTitle = catalog.Title;
+        var docLabel = ProcessingLogFormatter.FormatDocLabel(catalogTitle, normalizedPath);
+        var shortCommit = ProcessingLogFormatter.ShortCommit(workspace.CommitId);
         var stopwatch = Stopwatch.StartNew();
 
         await LogProcessingAsync(
             ProcessingStep.Content,
-            $"Starting regeneration of specified document: {catalogTitle} ({normalizedPath})",
+            $"[Recreate] [{normalizedPath}] Starting admin regeneration of document: {docLabel} ({branchLanguage.LanguageCode}, commit {shortCommit})",
             cancellationToken);
 
-        await GenerateDocumentContentAsync(
-            workspace,
-            branchLanguage,
-            normalizedPath,
-            catalogTitle,
-            cancellationToken);
+        try
+        {
+            var docStats = await GenerateDocumentContentAsync(
+                workspace,
+                branchLanguage,
+                normalizedPath,
+                catalogTitle,
+                cancellationToken);
 
-        stopwatch.Stop();
-        await LogProcessingAsync(
-            ProcessingStep.Content,
-            $"Specified document regeneration completed: {catalogTitle}, took {stopwatch.ElapsedMilliseconds}ms",
-            cancellationToken);
+            stopwatch.Stop();
+            await LogProcessingAsync(
+                ProcessingStep.Content,
+                $"[Recreate] [{normalizedPath}] Document regeneration completed: {docLabel} in {ProcessingLogFormatter.FormatDuration(stopwatch.Elapsed)} ({ProcessingLogFormatter.FormatContentSize(docStats.ContentLength)}, {docStats.SourceFileCount} source files)",
+                cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            stopwatch.Stop();
+            await LogProcessingAsync(
+                ProcessingStep.Content,
+                $"[Error] [{normalizedPath}] Document regeneration failed for {docLabel} after {ProcessingLogFormatter.FormatDuration(stopwatch.Elapsed)}: {ProcessingLogFormatter.FormatExceptionSummary(ex)}",
+                cancellationToken);
+            throw;
+        }
     }
 
     /// <inheritdoc />
@@ -549,11 +670,18 @@ You MUST call the WriteCatalog tool with the complete catalog JSON. Do not finis
         string[] changedFiles,
         CancellationToken cancellationToken = default)
     {
+        var shortPrev = ProcessingLogFormatter.ShortCommit(workspace.PreviousCommitId);
+        var shortCurr = ProcessingLogFormatter.ShortCommit(workspace.CommitId);
+
         if (changedFiles.Length == 0)
         {
             _logger.LogInformation(
                 "No changed files, skipping incremental update. Repository: {Org}/{Repo}, Language: {Language}",
                 workspace.Organization, workspace.RepositoryName, branchLanguage.LanguageCode);
+            await LogProcessingAsync(
+                ProcessingStep.Content,
+                $"[Skipped] [incremental] Skipping incremental update ({branchLanguage.LanguageCode}): no changed files since commit {shortPrev}",
+                cancellationToken);
             return;
         }
 
@@ -561,6 +689,11 @@ You MUST call the WriteCatalog tool with the complete catalog JSON. Do not finis
         _logger.LogInformation(
             "Starting incremental update. Repository: {Org}/{Repo}, Language: {Language}, ChangedFileCount: {Count}",
             workspace.Organization, workspace.RepositoryName, branchLanguage.LanguageCode, changedFiles.Length);
+
+        await LogProcessingAsync(
+            ProcessingStep.Content,
+            $"Starting incremental wiki update ({branchLanguage.LanguageCode}): {changedFiles.Length} changed file(s) ({shortPrev}..{shortCurr}) - {ProcessingLogFormatter.FormatChangedFilesPreview(changedFiles)}",
+            cancellationToken);
 
         if (changedFiles.Length <= 50)
         {
@@ -643,12 +776,18 @@ Please start executing the task.";
                 tools,
                 "IncrementalUpdate",
                 ProcessingStep.Content,
-                cancellationToken);
+                cancellationToken,
+                contextLabel: "incremental");
 
             stopwatch.Stop();
             _logger.LogInformation(
                 "Incremental update completed successfully. Repository: {Org}/{Repo}, Language: {Language}, Duration: {Duration}ms",
                 workspace.Organization, workspace.RepositoryName, branchLanguage.LanguageCode, stopwatch.ElapsedMilliseconds);
+
+            await LogProcessingAsync(
+                ProcessingStep.Content,
+                $"Incremental wiki update completed ({branchLanguage.LanguageCode}) for {changedFiles.Length} changed file(s) in {ProcessingLogFormatter.FormatDuration(stopwatch.Elapsed)}",
+                cancellationToken);
         }
         catch (Exception ex)
         {
@@ -656,6 +795,10 @@ Please start executing the task.";
             _logger.LogError(ex,
                 "Incremental update failed. Repository: {Org}/{Repo}, Language: {Language}, Duration: {Duration}ms",
                 workspace.Organization, workspace.RepositoryName, branchLanguage.LanguageCode, stopwatch.ElapsedMilliseconds);
+            await LogProcessingAsync(
+                ProcessingStep.Content,
+                $"[Error] [incremental] Incremental wiki update failed ({branchLanguage.LanguageCode}) after {ProcessingLogFormatter.FormatDuration(stopwatch.Elapsed)}: {ProcessingLogFormatter.FormatExceptionSummary(ex)}",
+                cancellationToken);
             throw;
         }
     }
@@ -663,7 +806,7 @@ Please start executing the task.";
     /// <summary>
     /// Generates content for a single catalog item.
     /// </summary>
-    private async Task GenerateDocumentContentAsync(
+    private async Task<(int ContentLength, int SourceFileCount)> GenerateDocumentContentAsync(
         RepositoryWorkspace workspace,
         BranchLanguage branchLanguage,
         string catalogPath,
@@ -671,6 +814,7 @@ Please start executing the task.";
         CancellationToken cancellationToken)
     {
         var stopwatch = Stopwatch.StartNew();
+        var docLabel = ProcessingLogFormatter.FormatDocLabel(catalogTitle, catalogPath);
         _logger.LogInformation(
             "Starting document content generation. Path: {Path}, Title: {Title}, Language: {Language}",
             catalogPath, catalogTitle, branchLanguage.LanguageCode);
@@ -696,6 +840,15 @@ Please start executing the task.";
 
             var gitTool = new GitTool(workspace.WorkingDirectory);
             var docTool = new DocTool(context, branchLanguage.Id, catalogPath, gitTool);
+            var existedBefore = await docTool.ExistsAsync(cancellationToken);
+            if (existedBefore)
+            {
+                await LogProcessingAsync(
+                    ProcessingStep.Content,
+                    $"[Recreate] [{catalogPath}] Existing content found for {docLabel}; regenerating document",
+                    cancellationToken);
+            }
+
             var tools = await BuildToolsAsync(
                 gitTool.GetTools().Concat(docTool.GetTools()),
                 cancellationToken);
@@ -803,7 +956,9 @@ You MUST call the WriteDoc tool with the complete Markdown content. Do not finis
                     tools,
                     $"DocumentContent:{catalogPath}",
                     ProcessingStep.Content,
-                    cancellationToken);
+                    cancellationToken,
+                    contextLabel: catalogPath,
+                    documentPath: catalogPath);
 
                 if (await docTool.ExistsAsync(cancellationToken))
                 {
@@ -813,21 +968,36 @@ You MUST call the WriteDoc tool with the complete Markdown content. Do not finis
                 _logger.LogWarning(
                     "Agent finished without writing a document. Path: {Path}, Title: {Title}, Attempt: {Attempt}/{Max}",
                     catalogPath, catalogTitle, writeAttempt, maxWriteAttempts);
-                await LogProcessingAsync(ProcessingStep.Content,
-                    $"Agent finished without saving document (attempt {writeAttempt}/{maxWriteAttempts}): {catalogTitle}",
-                    cancellationToken);
 
-                if (writeAttempt == maxWriteAttempts)
+                if (writeAttempt < maxWriteAttempts)
                 {
+                    await LogProcessingAsync(
+                        ProcessingStep.Content,
+                        $"[Recreate] [{catalogPath}] Document missing after attempt {writeAttempt}/{maxWriteAttempts} for {docLabel}: agent finished without calling WriteDoc; retrying with save reminder",
+                        cancellationToken);
+                }
+                else
+                {
+                    await LogProcessingAsync(
+                        ProcessingStep.Content,
+                        $"[Error] [{catalogPath}] Document not saved after {maxWriteAttempts} attempts for {docLabel}: agent never called WriteDoc",
+                        cancellationToken);
+
                     throw new InvalidOperationException(
                         $"Agent completed {maxWriteAttempts} attempts without writing document '{catalogPath}' via WriteDoc");
                 }
             }
 
+            var savedContent = await docTool.ReadAsync(cancellationToken);
+            var contentLength = savedContent?.Length ?? 0;
+            var sourceFileCount = gitTool.GetReadFiles().Count;
+
             stopwatch.Stop();
             _logger.LogInformation(
-                "Document content generation completed. Path: {Path}, Title: {Title}, Duration: {Duration}ms",
-                catalogPath, catalogTitle, stopwatch.ElapsedMilliseconds);
+                "Document content generation completed. Path: {Path}, Title: {Title}, ContentLength: {ContentLength}, SourceFiles: {SourceFileCount}, Duration: {Duration}ms",
+                catalogPath, catalogTitle, contentLength, sourceFileCount, stopwatch.ElapsedMilliseconds);
+
+            return (contentLength, sourceFileCount);
         }
         catch (Exception ex)
         {
@@ -898,10 +1068,15 @@ You MUST call the WriteDoc tool with the complete Markdown content. Do not finis
         AITool[] tools,
         string operationName,
         ProcessingStep step,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? contextLabel = null,
+        string? documentPath = null)
     {
         var retryCount = 0;
         Exception? lastException = null;
+        var contextPrefix = string.IsNullOrWhiteSpace(contextLabel)
+            ? string.Empty
+            : $"[{ProcessingLogFormatter.SanitizeSingleLine(contextLabel, 80)}] ";
 
         _logger.LogDebug(
             "Starting AI agent execution. Operation: {Operation}, Model: {Model}, ToolCount: {ToolCount}",
@@ -918,7 +1093,15 @@ You MUST call the WriteDoc tool with the complete Markdown content. Do not finis
                     "AI agent attempt {Attempt}/{MaxAttempts}. Operation: {Operation}, Model: {Model}",
                     retryCount + 1, _options.MaxRetryAttempts, operationName, model);
 
-                // Create chat options with the tools
+                // Use streaming response for real-time output
+                var contentBuilder = new StringBuilder();
+                var aiLogBuffer = new StringBuilder();
+                UsageDetails? usageDetails = null;
+                var inputTokens = 0;
+                var outputTokens = 0;
+                var toolCallCount = 0;
+
+                // Create chat options with the tools and observability callbacks
                 var runOptions = new AgentRunOptions
                 {
                     MaxRoundTrips = _options.MaxToolRoundTrips,
@@ -927,6 +1110,64 @@ You MUST call the WriteDoc tool with the complete Markdown content. Do not finis
                         ToolMode = ChatToolMode.Auto,
                         MaxOutputTokens = _options.MaxOutputTokens,
                         Tools = tools
+                    },
+                    OnToolInvokingAsync = async (evt, ct) =>
+                    {
+                        toolCallCount++;
+                        var formattedCall = ProcessingLogFormatter.FormatToolCall(
+                            evt.ToolName,
+                            evt.Arguments,
+                            contextLabel,
+                            documentPath);
+
+                        Console.WriteLine();
+                        Console.Write($"Call Function: {formattedCall}");
+                        _logger.LogDebug(
+                            "Tool call #{CallNumber} (round {Round}): {FormattedCall}. Operation: {Operation}",
+                            evt.CallIndex, evt.RoundTrip, formattedCall, operationName);
+
+                        await LogProcessingAsync(step, formattedCall, false, evt.ToolName, ct);
+                    },
+                    OnToolCompletedAsync = async (evt, ct) =>
+                    {
+                        string? errorDetail = null;
+                        if (evt.Exception != null)
+                        {
+                            errorDetail = ProcessingLogFormatter.FormatExceptionSummary(evt.Exception, 160);
+                        }
+                        else if (ProcessingLogFormatter.TryExtractToolError(evt.ToolName, evt.Result, out var extracted))
+                        {
+                            errorDetail = extracted;
+                        }
+                        else if (evt.IsError)
+                        {
+                            errorDetail = ProcessingLogFormatter.SanitizeSingleLine(evt.Result, 160);
+                        }
+
+                        if (!string.IsNullOrEmpty(errorDetail))
+                        {
+                            var formattedError = ProcessingLogFormatter.FormatToolError(
+                                evt.ToolName,
+                                evt.Arguments,
+                                errorDetail,
+                                contextLabel,
+                                documentPath);
+
+                            _logger.LogWarning(
+                                "Tool call #{CallNumber} failed ({Duration}ms): {FormattedError}. Operation: {Operation}",
+                                evt.CallIndex, (long)evt.Duration.TotalMilliseconds, formattedError, operationName);
+
+                            await LogProcessingAsync(step, formattedError, false, evt.ToolName, ct);
+                        }
+                    },
+                    OnBudgetExhaustedAsync = async (maxRoundTrips, isWrapUpTurn, ct) =>
+                    {
+                        var budgetMessage = isWrapUpTurn
+                            ? $"[Retry] {contextPrefix}Reached max tool round-trips ({maxRoundTrips}); running final wrap-up turn to save output"
+                            : $"[Error] {contextPrefix}Stopped after reaching max tool round-trips ({maxRoundTrips}) without completing";
+
+                        _logger.LogWarning("{BudgetMessage}. Operation: {Operation}", budgetMessage, operationName);
+                        await LogProcessingAsync(step, budgetMessage, false, null, ct);
                     }
                 };
 
@@ -957,13 +1198,6 @@ You MUST call the WriteDoc tool with the complete Markdown content. Do not finis
                     })
                 };
 
-                // Use streaming response for real-time output
-                var contentBuilder = new StringBuilder();
-                UsageDetails? usageDetails = null;
-                var inputTokens = 0;
-                var outputTokens = 0;
-                var toolCallCount = 0;
-
                 _logger.LogDebug("Starting streaming response. Operation: {Operation}", operationName);
 
                 await foreach (var update in AgentRunner.RunStreamingAsync(chatClient, messages, runOptions, cancellationToken))
@@ -973,51 +1207,20 @@ You MUST call the WriteDoc tool with the complete Markdown content. Do not finis
                     {
                         Console.Write(update.Text);
                         contentBuilder.Append(update.Text);
+                        aiLogBuffer.Append(update.Text);
 
-                        // Log AI output (log every ~200 characters to avoid excessive frequency)
-                        if (contentBuilder.Length % 200 < update.Text.Length)
+                        // Log buffered AI status output as readable single-line snippets (excluding raw <think> content)
+                        if (aiLogBuffer.Length >= 240 ||
+                            (aiLogBuffer.Length >= 80 && update.Text.Contains('\n')))
                         {
-                            await LogProcessingAsync(step, update.Text, true, null, cancellationToken);
-                        }
-                    }
-
-                    if (update.RawRepresentation is StreamingChatCompletionUpdate chatCompletionUpdate &&
-                        chatCompletionUpdate.ToolCallUpdates.Count > 0)
-                    {
-                        foreach (var tool in chatCompletionUpdate.ToolCallUpdates)
-                        {
-                            if (!string.IsNullOrEmpty(tool.FunctionName))
+                            var snippet = ProcessingLogFormatter.SanitizeSingleLine(
+                                RemoveThinkTags(aiLogBuffer.ToString()),
+                                200);
+                            aiLogBuffer.Clear();
+                            if (!string.IsNullOrEmpty(snippet))
                             {
-                                toolCallCount++;
-                                Console.WriteLine();
-                                Console.Write("Call Function:" + tool.FunctionName);
-                                _logger.LogDebug(
-                                    "Tool call #{CallNumber}: {FunctionName}. Operation: {Operation}",
-                                    toolCallCount, tool.FunctionName, operationName);
-
-                                // Log tool call
-                                await LogProcessingAsync(step, $"Calling tool: {tool.FunctionName}", false, tool.FunctionName, cancellationToken);
+                                await LogProcessingAsync(step, $"{contextPrefix}{snippet}", true, null, cancellationToken);
                             }
-                            else
-                            {
-                                Console.Write(" " +
-                                              Encoding.UTF8.GetString(tool.FunctionArgumentsUpdate.ToArray()));
-                            }
-                        }
-                    }
-
-                    // Providers that don't expose OpenAI raw updates (e.g. Gemini) surface calls as FunctionCallContent
-                    if (update.RawRepresentation is not StreamingChatCompletionUpdate)
-                    {
-                        foreach (var call in update.Contents.OfType<FunctionCallContent>())
-                        {
-                            toolCallCount++;
-                            Console.WriteLine();
-                            Console.Write("Call Function:" + call.Name);
-                            _logger.LogDebug(
-                                "Tool call #{CallNumber}: {FunctionName}. Operation: {Operation}",
-                                toolCallCount, call.Name, operationName);
-                            await LogProcessingAsync(step, $"Calling tool: {call.Name}", false, call.Name, cancellationToken);
                         }
                     }
 
@@ -1026,6 +1229,18 @@ You MUST call the WriteDoc tool with the complete Markdown content. Do not finis
                     if (usage != null)
                     {
                         usageDetails = usage;
+                    }
+                }
+
+                // Flush any remaining non-empty AI summary snippet
+                if (aiLogBuffer.Length > 0)
+                {
+                    var trailingSnippet = ProcessingLogFormatter.SanitizeSingleLine(
+                        RemoveThinkTags(aiLogBuffer.ToString()),
+                        200);
+                    if (!string.IsNullOrEmpty(trailingSnippet))
+                    {
+                        await LogProcessingAsync(step, $"{contextPrefix}{trailingSnippet}", true, null, cancellationToken);
                     }
                 }
 
@@ -1084,6 +1299,7 @@ You MUST call the WriteDoc tool with the complete Markdown content. Do not finis
                 attemptStopwatch.Stop();
                 lastException = ex;
                 retryCount++;
+                var errorSummary = ProcessingLogFormatter.FormatExceptionSummary(ex);
 
                 _logger.LogWarning(
                     ex,
@@ -1096,19 +1312,26 @@ You MUST call the WriteDoc tool with the complete Markdown content. Do not finis
                     var exponentialDelay = _options.RetryDelayMs * Math.Pow(2, retryCount - 1);
                     var jitter = Random.Shared.Next(0, 1000);
                     var computedDelay = exponentialDelay + jitter;
+                    var backoffReason = "exponential backoff";
 
                     // Rate-limit responses (e.g. Gemini 429 with RetryInfo) tell us how long to wait.
                     // Waiting less than that just burns an attempt, so honor it when present.
                     if (TryGetServerRetryDelay(ex, out var serverDelay))
                     {
                         computedDelay = Math.Max(computedDelay, serverDelay.TotalMilliseconds + jitter);
+                        backoffReason = "server Retry-After";
                     }
 
                     var totalDelay = (int)Math.Min(computedDelay, 120000); // Cap at 120 seconds
 
                     _logger.LogInformation(
-                        "Retrying AI agent in {Delay}ms (exponential backoff). Operation: {Operation}, Attempt: {NextAttempt}/{MaxAttempts}",
-                        totalDelay, operationName, retryCount + 1, _options.MaxRetryAttempts);
+                        "Retrying AI agent in {Delay}ms ({BackoffReason}). Operation: {Operation}, Attempt: {NextAttempt}/{MaxAttempts}",
+                        totalDelay, backoffReason, operationName, retryCount + 1, _options.MaxRetryAttempts);
+
+                    await LogProcessingAsync(
+                        step,
+                        $"[Retry] {contextPrefix}AI request failed on attempt {retryCount}/{_options.MaxRetryAttempts} ({model}); waiting {ProcessingLogFormatter.FormatDuration(TimeSpan.FromMilliseconds(totalDelay))} ({backoffReason}) - {errorSummary}",
+                        cancellationToken);
 
                     await Task.Delay(totalDelay, cancellationToken);
                 }
@@ -1117,10 +1340,15 @@ You MUST call the WriteDoc tool with the complete Markdown content. Do not finis
             {
                 // Non-transient exception, don't retry
                 attemptStopwatch.Stop();
+                var errorSummary = ProcessingLogFormatter.FormatExceptionSummary(ex);
                 _logger.LogError(
                     ex,
                     "AI agent failed with non-transient error. Operation: {Operation}, Model: {Model}, Duration: {Duration}ms, ErrorType: {ErrorType}",
                     operationName, model, attemptStopwatch.ElapsedMilliseconds, ex.GetType().Name);
+                await LogProcessingAsync(
+                    step,
+                    $"[Error] {contextPrefix}AI request failed with non-retryable error ({model}): {errorSummary}",
+                    cancellationToken);
                 throw;
             }
         }
@@ -1129,6 +1357,11 @@ You MUST call the WriteDoc tool with the complete Markdown content. Do not finis
             lastException,
             "AI agent execution failed after all retry attempts. Operation: {Operation}, Model: {Model}, Attempts: {Attempts}",
             operationName, model, _options.MaxRetryAttempts);
+
+        await LogProcessingAsync(
+            step,
+            $"[Error] {contextPrefix}AI request failed after {_options.MaxRetryAttempts} attempts ({model}): {(lastException != null ? ProcessingLogFormatter.FormatExceptionSummary(lastException) : "unknown error")}",
+            cancellationToken);
 
         throw new InvalidOperationException(
             $"AI agent execution failed after {_options.MaxRetryAttempts} attempts for operation '{operationName}'",
@@ -1424,8 +1657,10 @@ You MUST call the WriteDoc tool with the complete Markdown content. Do not finis
             workspace.Organization, workspace.RepositoryName,
             sourceBranchLanguage.LanguageCode, targetLanguageCode);
 
-        await LogProcessingAsync(ProcessingStep.Translation, 
-            $"Starting Wiki translation: {sourceBranchLanguage.LanguageCode} -> {targetLanguageCode}", cancellationToken);
+        await LogProcessingAsync(
+            ProcessingStep.Translation,
+            $"Starting Wiki translation ({sourceBranchLanguage.LanguageCode} -> {targetLanguageCode}) for {workspace.Organization}/{workspace.RepositoryName}@{workspace.BranchName} (model: {_options.GetTranslationModel()})",
+            cancellationToken);
 
         try
         {
@@ -1447,8 +1682,10 @@ You MUST call the WriteDoc tool with the complete Markdown content. Do not finis
             var sourceCatalogJson = await sourceCatalogStorage.GetCatalogJsonAsync(cancellationToken);
 
             // 3. Translate the catalog structure
-            await LogProcessingAsync(ProcessingStep.Translation, 
-                $"Translating catalog structure -> {targetLanguageCode}", cancellationToken);
+            await LogProcessingAsync(
+                ProcessingStep.Translation,
+                $"Translating catalog structure ({sourceBranchLanguage.LanguageCode} -> {targetLanguageCode})",
+                cancellationToken);
 
             var translatedCatalogJson = await TranslateCatalogAsync(
                 sourceCatalogJson,
@@ -1467,9 +1704,12 @@ You MUST call the WriteDoc tool with the complete Markdown content. Do not finis
             var totalDocs = catalogItems.Count;
             var translatedCount = 0;
             var failedCount = 0;
+            var skippedCount = 0;
 
-            await LogProcessingAsync(ProcessingStep.Translation, 
-                $"Found {totalDocs} documents to translate -> {targetLanguageCode}", cancellationToken);
+            await LogProcessingAsync(
+                ProcessingStep.Translation,
+                $"Found {totalDocs} documents to translate ({sourceBranchLanguage.LanguageCode} -> {targetLanguageCode}, parallelism: {_options.ParallelCount})",
+                cancellationToken);
 
             // 6. Preload all required data in batch (optimize N+1 queries)
             var catalogPaths = catalogItems.Select(i => i.Path).ToList();
@@ -1501,23 +1741,39 @@ You MUST call the WriteDoc tool with the complete Markdown content. Do not finis
             var translationTasks = new List<((string Path, string Title) Item, string SourceContent, DocCatalog TargetCatalog)>();
             foreach (var item in catalogItems)
             {
+                var docLabel = ProcessingLogFormatter.FormatDocLabel(item.Title, item.Path);
                 var sourceCatalog = sourceCatalogs.FirstOrDefault(c => c.Path == item.Path);
                 if (sourceCatalog == null || string.IsNullOrEmpty(sourceCatalog.DocFileId))
                 {
+                    skippedCount++;
                     _logger.LogWarning("Source document not found for path: {Path}", item.Path);
+                    await LogProcessingAsync(
+                        ProcessingStep.Translation,
+                        $"[Skipped] [{item.Path}] Skipping translation (-> {targetLanguageCode}) for {docLabel}: source document has no generated file",
+                        cancellationToken);
                     continue;
                 }
 
                 if (!sourceDocFiles.TryGetValue(sourceCatalog.DocFileId, out var sourceDocFile) ||
                     string.IsNullOrEmpty(sourceDocFile.Content))
                 {
+                    skippedCount++;
                     _logger.LogWarning("Source document content not found for path: {Path}", item.Path);
+                    await LogProcessingAsync(
+                        ProcessingStep.Translation,
+                        $"[Skipped] [{item.Path}] Skipping translation (-> {targetLanguageCode}) for {docLabel}: source document content is empty",
+                        cancellationToken);
                     continue;
                 }
 
                 if (!targetCatalogs.TryGetValue(item.Path, out var targetCatalog))
                 {
+                    skippedCount++;
                     _logger.LogWarning("Target catalog not found for path: {Path}", item.Path);
+                    await LogProcessingAsync(
+                        ProcessingStep.Translation,
+                        $"[Skipped] [{item.Path}] Skipping translation (-> {targetLanguageCode}) for {docLabel}: target catalog node missing",
+                        cancellationToken);
                     continue;
                 }
 
@@ -1536,11 +1792,15 @@ You MUST call the WriteDoc tool with the complete Markdown content. Do not finis
             await Parallel.ForEachAsync(translationTasks, parallelOptions, async (task, ct) =>
             {
                 var currentIndex = Interlocked.Increment(ref translatedCount);
+                var docLabel = ProcessingLogFormatter.FormatDocLabel(task.Item.Title, task.Item.Path);
+                var docStopwatch = Stopwatch.StartNew();
 
                 try
                 {
-                    await LogProcessingAsync(ProcessingStep.Translation,
-                        $"Translating document ({currentIndex}/{totalDocs}): {task.Item.Title} -> {targetLanguageCode}", ct);
+                    await LogProcessingAsync(
+                        ProcessingStep.Translation,
+                        $"Translating document ({currentIndex}/{translationTasks.Count}): {docLabel} ({sourceBranchLanguage.LanguageCode} -> {targetLanguageCode})",
+                        ct);
 
                     // Add timeout protection for translation
                     using var timeoutCts = new CancellationTokenSource(TimeSpan.FromMinutes(_options.TranslationTimeoutMinutes));
@@ -1550,7 +1810,8 @@ You MUST call the WriteDoc tool with the complete Markdown content. Do not finis
                         task.SourceContent!,
                         sourceBranchLanguage.LanguageCode,
                         targetLanguageCode,
-                        linkedCts.Token);
+                        linkedCts.Token,
+                        task.Item.Path);
 
                     // Strip <think> tags
                     translatedContent = RemoveThinkTags(translatedContent);
@@ -1563,6 +1824,12 @@ You MUST call the WriteDoc tool with the complete Markdown content. Do not finis
                     };
 
                     translationResults.Add((task.TargetCatalog!, newDocFile));
+
+                    docStopwatch.Stop();
+                    await LogProcessingAsync(
+                        ProcessingStep.Translation,
+                        $"Translated document ({currentIndex}/{translationTasks.Count}): {docLabel} -> {targetLanguageCode} in {ProcessingLogFormatter.FormatDuration(docStopwatch.Elapsed)} ({ProcessingLogFormatter.FormatContentSize(translatedContent.Length)})",
+                        ct);
                 }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested)
                 {
@@ -1574,20 +1841,26 @@ You MUST call the WriteDoc tool with the complete Markdown content. Do not finis
                 catch (OperationCanceledException)
                 {
                     // Timeout occurred
+                    docStopwatch.Stop();
                     Interlocked.Increment(ref failedCount);
                     _logger.LogError("Translation timed out after {Timeout} minutes. Path: {Path}, TargetLang: {TargetLang}",
                         _options.TranslationTimeoutMinutes, task.Item.Path, targetLanguageCode);
-                    await LogProcessingAsync(ProcessingStep.Translation,
-                        $"Document translation timed out ({_options.TranslationTimeoutMinutes} minutes): {task.Item.Title}", ct);
+                    await LogProcessingAsync(
+                        ProcessingStep.Translation,
+                        $"[Error] [{task.Item.Path}] Document translation timed out after {_options.TranslationTimeoutMinutes}m: {docLabel} (-> {targetLanguageCode})",
+                        ct);
                     translationResults.Add(null);
                 }
                 catch (Exception ex)
                 {
+                    docStopwatch.Stop();
                     Interlocked.Increment(ref failedCount);
                     _logger.LogError(ex, "Failed to translate document. Path: {Path}, TargetLang: {TargetLang}",
                         task.Item.Path, targetLanguageCode);
-                    await LogProcessingAsync(ProcessingStep.Translation,
-                        $"Document translation failed: {task.Item.Title} - {ex.Message}", ct);
+                    await LogProcessingAsync(
+                        ProcessingStep.Translation,
+                        $"[Error] [{task.Item.Path}] Document translation failed for {docLabel} (-> {targetLanguageCode}): {ProcessingLogFormatter.FormatExceptionSummary(ex)}",
+                        ct);
                     translationResults.Add(null);
                 }
             });
@@ -1603,8 +1876,11 @@ You MUST call the WriteDoc tool with the complete Markdown content. Do not finis
             // 9. Translate the mind map (if present)
             if (!string.IsNullOrEmpty(sourceBranchLanguage.MindMapContent))
             {
-                await LogProcessingAsync(ProcessingStep.Translation,
-                    $"Translating mind map -> {targetLanguageCode}", cancellationToken);
+                var mindMapStopwatch = Stopwatch.StartNew();
+                await LogProcessingAsync(
+                    ProcessingStep.Translation,
+                    $"Translating mind map ({sourceBranchLanguage.LanguageCode} -> {targetLanguageCode})",
+                    cancellationToken);
 
                 try
                 {
@@ -1616,25 +1892,44 @@ You MUST call the WriteDoc tool with the complete Markdown content. Do not finis
 
                     targetBranchLanguage.MindMapContent = translatedMindMap;
                     targetBranchLanguage.MindMapStatus = MindMapStatus.Completed;
+                    mindMapStopwatch.Stop();
+                    await LogProcessingAsync(
+                        ProcessingStep.Translation,
+                        $"Mind map translation completed (-> {targetLanguageCode}) in {ProcessingLogFormatter.FormatDuration(mindMapStopwatch.Elapsed)}",
+                        cancellationToken);
                 }
                 catch (Exception ex)
                 {
+                    mindMapStopwatch.Stop();
                     _logger.LogWarning(ex, "Failed to translate mind map to {TargetLang}", targetLanguageCode);
+                    await LogProcessingAsync(
+                        ProcessingStep.Translation,
+                        $"[Error] [mindmap] Mind map translation failed (-> {targetLanguageCode}) after {ProcessingLogFormatter.FormatDuration(mindMapStopwatch.Elapsed)}: {ProcessingLogFormatter.FormatExceptionSummary(ex)}",
+                        cancellationToken);
                     // Mind map translation failure does not affect the overall flow
                     targetBranchLanguage.MindMapStatus = MindMapStatus.Failed;
                 }
+            }
+            else
+            {
+                await LogProcessingAsync(
+                    ProcessingStep.Translation,
+                    $"[Skipped] Skipping mind map translation (-> {targetLanguageCode}): source language ({sourceBranchLanguage.LanguageCode}) has no mind map content",
+                    cancellationToken);
             }
 
             await _context.SaveChangesAsync(cancellationToken);
 
             stopwatch.Stop();
+            var succeededCount = translatedCount - failedCount;
             _logger.LogInformation(
-                "Wiki translation completed. Repository: {Org}/{Repo}, TargetLanguage: {TargetLang}, Success: {Success}, Failed: {Failed}, Duration: {Duration}ms",
+                "Wiki translation completed. Repository: {Org}/{Repo}, TargetLanguage: {TargetLang}, Success: {Success}, Failed: {Failed}, Skipped: {Skipped}, Duration: {Duration}ms",
                 workspace.Organization, workspace.RepositoryName, targetLanguageCode,
-                translatedCount - failedCount, failedCount, stopwatch.ElapsedMilliseconds);
+                succeededCount, failedCount, skippedCount, stopwatch.ElapsedMilliseconds);
 
-            await LogProcessingAsync(ProcessingStep.Translation, 
-                $"Translation completed -> {targetLanguageCode}, success: {translatedCount - failedCount}, failed: {failedCount}, took: {stopwatch.ElapsedMilliseconds}ms", 
+            await LogProcessingAsync(
+                ProcessingStep.Translation,
+                $"Translation completed ({sourceBranchLanguage.LanguageCode} -> {targetLanguageCode}): {succeededCount} succeeded, {failedCount} failed, {skippedCount} skipped in {ProcessingLogFormatter.FormatDuration(stopwatch.Elapsed)}",
                 cancellationToken);
 
             return targetBranchLanguage;
@@ -1645,6 +1940,10 @@ You MUST call the WriteDoc tool with the complete Markdown content. Do not finis
             _logger.LogError(ex,
                 "Wiki translation failed. Repository: {Org}/{Repo}, TargetLanguage: {TargetLang}, Duration: {Duration}ms",
                 workspace.Organization, workspace.RepositoryName, targetLanguageCode, stopwatch.ElapsedMilliseconds);
+            await LogProcessingAsync(
+                ProcessingStep.Translation,
+                $"[Error] Wiki translation failed ({sourceBranchLanguage.LanguageCode} -> {targetLanguageCode}) after {ProcessingLogFormatter.FormatDuration(stopwatch.Elapsed)}: {ProcessingLogFormatter.FormatExceptionSummary(ex)}",
+                cancellationToken);
             throw;
         }
     }
@@ -1820,7 +2119,8 @@ Translation:";
         string sourceContent,
         string sourceLanguage,
         string targetLanguage,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? documentPath = null)
     {
         var prompt = $@"You are a professional technical documentation translator. Translate the following Markdown document from {sourceLanguage} to {targetLanguage}.
 
@@ -1902,8 +2202,13 @@ Translated document:";
 
                 if (retryCount < _options.MaxRetryAttempts)
                 {
-                    var delay = _options.RetryDelayMs * Math.Pow(2, retryCount - 1) + Random.Shared.Next(0, 1000);
-                    await Task.Delay((int)Math.Min(delay, 60000), cancellationToken);
+                    var delay = (int)Math.Min(_options.RetryDelayMs * Math.Pow(2, retryCount - 1) + Random.Shared.Next(0, 1000), 60000);
+                    var docPrefix = string.IsNullOrWhiteSpace(documentPath) ? string.Empty : $"[{documentPath}] ";
+                    await LogProcessingAsync(
+                        ProcessingStep.Translation,
+                        $"[Retry] {docPrefix}Translation request failed (attempt {retryCount}/{_options.MaxRetryAttempts}, -> {targetLanguage}); retrying in {ProcessingLogFormatter.FormatDuration(TimeSpan.FromMilliseconds(delay))} - {ProcessingLogFormatter.FormatExceptionSummary(ex)}",
+                        cancellationToken);
+                    await Task.Delay(delay, cancellationToken);
                 }
             }
         }
@@ -2016,8 +2321,12 @@ Translated mind map:";
 
                 if (retryCount < _options.MaxRetryAttempts)
                 {
-                    var delay = _options.RetryDelayMs * Math.Pow(2, retryCount - 1) + Random.Shared.Next(0, 1000);
-                    await Task.Delay((int)Math.Min(delay, 60000), cancellationToken);
+                    var delay = (int)Math.Min(_options.RetryDelayMs * Math.Pow(2, retryCount - 1) + Random.Shared.Next(0, 1000), 60000);
+                    await LogProcessingAsync(
+                        ProcessingStep.Translation,
+                        $"[Retry] [mindmap] Mind map translation request failed (attempt {retryCount}/{_options.MaxRetryAttempts}, -> {targetLanguage}); retrying in {ProcessingLogFormatter.FormatDuration(TimeSpan.FromMilliseconds(delay))} - {ProcessingLogFormatter.FormatExceptionSummary(ex)}",
+                        cancellationToken);
+                    await Task.Delay(delay, cancellationToken);
                 }
             }
         }

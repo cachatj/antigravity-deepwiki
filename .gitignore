@@ -60,3 +60,8 @@ deepwiki.tar.gz
 
 # Vercel
 .vercel
+
+# Machine-local tool state (leaked from container HOME mounts)
+/Library/
+/.local/
+reaper-analysis

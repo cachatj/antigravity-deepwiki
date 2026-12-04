@@ -11,7 +11,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { useTranslations } from "@/hooks/use-translations";
 import { useAuth } from "@/contexts/auth-context";
 import { getUserSettings, updateUserSettings, UserSettings, getSystemVersion, SystemVersion } from "@/lib/profile-api";
-import { Loader2, Settings, Bell, Globe, Palette, ArrowLeft } from "lucide-react";
+import { Loader2, Bell, Globe, Palette, ArrowLeft } from "lucide-react";
 import { toast } from "sonner";
 import Link from "next/link";
 import { useTheme } from "next-themes";

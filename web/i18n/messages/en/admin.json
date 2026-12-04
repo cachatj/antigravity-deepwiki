@@ -155,6 +155,8 @@
         "prepareWorkspace": "Prepare workspace",
         "buildCatalog": "Build catalog",
         "generateDocs": "Generate documents",
+        "translateDocs": "Translate documents",
+        "generateMindMap": "Generate mind map",
         "archiveComplete": "Archive and complete"
       },
       "stepState": {
@@ -171,6 +173,52 @@
       },
       "logTypeSystem": "System",
       "noLogs": "No logs yet",
+      "logViewer": {
+        "live": "Live",
+        "paused": "Paused",
+        "enableLive": "Enable live tailing",
+        "pauseLive": "Pause live tailing",
+        "autoScroll": "Auto-scroll",
+        "autoScrollOn": "Auto-scroll enabled",
+        "autoScrollOff": "Auto-scroll paused",
+        "elapsed": "Elapsed",
+        "showingCount": "Showing {shown} of {total} logs",
+        "showingFilteredCount": "Showing {filtered} matching ({loaded} loaded of {total} logs)",
+        "latestActivity": "Latest activity",
+        "loadOlder": "Load older logs",
+        "loadingOlder": "Loading older logs...",
+        "loadAll": "Load all",
+        "loadingAll": "Loading all logs...",
+        "olderLogsAvailable": "{count} older logs available",
+        "moreOlderLogsAvailable": "Older logs available",
+        "searchPlaceholder": "Filter by filename, doc slug, tool, or error...",
+        "clearSearch": "Clear search",
+        "noMatchingLogs": "No logs match the current filter",
+        "resetFilters": "Reset filters",
+        "filters": {
+          "all": "All",
+          "errors": "Errors",
+          "skippedRetries": "Skipped / Retries",
+          "toolCalls": "Tool Calls",
+          "progress": "Progress"
+        },
+        "badges": {
+          "error": "Error",
+          "retry": "Retry",
+          "skipped": "Skipped",
+          "completed": "Completed",
+          "ai": "AI",
+          "system": "System"
+        },
+        "stepNames": {
+          "workspace": "Workspace",
+          "catalog": "Catalog",
+          "content": "Content",
+          "translation": "Translation",
+          "mindmap": "Mind Map",
+          "complete": "Complete"
+        }
+      },
       "incrementalTitle": "Incremental update tasks",
       "incrementalSubtitle": "Recent incremental update tasks for this repository. Current branch: {branch}",
       "triggerCurrentBranchIncremental": "Trigger update for current branch",

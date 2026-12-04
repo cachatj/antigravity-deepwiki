@@ -51,7 +51,6 @@ import {
   Loader2,
   Search,
   Trash2,
-  Edit,
   RefreshCw,
   ChevronLeft,
   ChevronRight,
@@ -77,7 +76,6 @@ export default function AdminUsersPage() {
   const [search, setSearch] = useState("");
   const [roleFilter, setRoleFilter] = useState("all");
   
-  const [selectedUser, setSelectedUser] = useState<AdminUser | null>(null);
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [showCreateDialog, setShowCreateDialog] = useState(false);
   const [showRolesDialog, setShowRolesDialog] = useState<AdminUser | null>(null);
@@ -124,7 +122,7 @@ export default function AdminUsersPage() {
       setShowCreateDialog(false);
       setNewUser({ name: "", email: "", password: "" });
       fetchData();
-    } catch (error) {
+    } catch {
       toast.error(t('admin.toast.createFailed'));
     }
   };
@@ -136,7 +134,7 @@ export default function AdminUsersPage() {
       toast.success(t('admin.toast.deleteSuccess'));
       setDeleteId(null);
       fetchData();
-    } catch (error) {
+    } catch {
       toast.error(t('admin.toast.deleteFailed'));
     }
   };
@@ -148,7 +146,7 @@ export default function AdminUsersPage() {
       await updateUserStatus(id, newStatus);
       toast.success(t('admin.toast.statusUpdateSuccess'));
       fetchData();
-    } catch (error) {
+    } catch {
       toast.error(t('admin.toast.statusUpdateFailed'));
     } finally {
       setStatusUpdatingId((prev) => (prev === id ? null : prev));
@@ -162,7 +160,7 @@ export default function AdminUsersPage() {
       toast.success(t('admin.toast.roleUpdateSuccess'));
       setShowRolesDialog(null);
       fetchData();
-    } catch (error) {
+    } catch {
       toast.error(t('admin.toast.roleUpdateFailed'));
     }
   };
@@ -174,7 +172,7 @@ export default function AdminUsersPage() {
       toast.success(t('admin.toast.passwordResetSuccess'));
       setShowPasswordDialog(null);
       setNewPassword("");
-    } catch (error) {
+    } catch {
       toast.error(t('admin.toast.passwordResetFailed'));
     }
   };

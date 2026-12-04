@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import { AppLayout } from "@/components/app-layout";
 import { Badge } from "@/components/ui/badge";
 import {
@@ -88,11 +88,18 @@ function CodeBlock({ code, language = "json" }: { code: string; language?: strin
   );
 }
 
+const subscribeNoop = () => () => {};
+
 export default function McpPage() {
   const t = useTranslations();
   const [providers, setProviders] = useState<McpProviderPublic[]>([]);
   const [loading, setLoading] = useState(true);
-  const [origin, setOrigin] = useState("");
+  // Read window.location.origin on the client only; the server snapshot is "".
+  const origin = useSyncExternalStore(
+    subscribeNoop,
+    () => window.location.origin,
+    () => ""
+  );
 
   function buildRepositoryScopedServerUrl(serverUrl: string) {
     const template = (serverUrl || "/api/mcp/{owner}/{repo}")
@@ -107,8 +114,6 @@ export default function McpPage() {
   }
 
   useEffect(() => {
-    setOrigin(window.location.origin);
-
     api
       .get<{ success: boolean; data: McpProviderPublic[] }>("/api/mcp-providers", {
         skipAuth: true,

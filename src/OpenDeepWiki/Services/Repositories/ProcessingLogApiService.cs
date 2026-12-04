@@ -19,22 +19,35 @@ public class ProcessingLogApiService(IContext context, IProcessingLogService pro
     public async Task<IResult> GetProcessingLogsAsync(
         string owner,
         string repo,
-        [FromQuery] DateTime? since,
-        [FromQuery] int limit = 100)
+        [FromQuery] DateTime? since = null,
+        [FromQuery] DateTime? before = null,
+        [FromQuery] string? sinceId = null,
+        [FromQuery] string? beforeId = null,
+        [FromQuery] int limit = 100,
+        CancellationToken cancellationToken = default)
     {
         if (limit <= 0) limit = 100;
-        if (limit > 500) limit = 500;
+        if (limit > 2000) limit = 2000;
 
         var repository = await context.Repositories
             .AsNoTracking()
-            .FirstOrDefaultAsync(r => r.OrgName == owner && r.RepoName == repo);
+            .FirstOrDefaultAsync(
+                r => !r.IsDeleted && r.OrgName == owner && r.RepoName == repo,
+                cancellationToken);
 
         if (repository is null)
         {
             return Results.NotFound(new { error = "Repository not found" });
         }
 
-        var response = await processingLogService.GetLogsAsync(repository.Id, since, limit);
+        var response = await processingLogService.GetLogsAsync(
+            repository.Id,
+            since,
+            limit,
+            before,
+            sinceId,
+            beforeId,
+            cancellationToken);
 
         return Results.Ok(new ProcessingLogApiResponse
         {
@@ -45,6 +58,8 @@ public class ProcessingLogApiService(IContext context, IProcessingLogService pro
             TotalDocuments = response.TotalDocuments,
             CompletedDocuments = response.CompletedDocuments,
             StartedAt = response.StartedAt,
+            TotalCount = response.TotalCount,
+            HasMore = response.HasMore,
             Logs = response.Logs.Select(log => new ProcessingLogApiItem
             {
                 Id = log.Id,
@@ -71,6 +86,8 @@ public class ProcessingLogApiResponse
     public int TotalDocuments { get; set; }
     public int CompletedDocuments { get; set; }
     public DateTime? StartedAt { get; set; }
+    public int TotalCount { get; set; }
+    public bool HasMore { get; set; }
     public List<ProcessingLogApiItem> Logs { get; set; } = new();
 }
 

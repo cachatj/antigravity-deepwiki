@@ -21,6 +21,7 @@ public class IncrementalUpdateService : IIncrementalUpdateService
     private readonly IContext _context;
     private readonly IncrementalUpdateOptions _options;
     private readonly ILogger<IncrementalUpdateService> _logger;
+    private readonly IProcessingLogService? _processingLogService;
 
     public IncrementalUpdateService(
         IRepositoryAnalyzer repositoryAnalyzer,
@@ -28,7 +29,8 @@ public class IncrementalUpdateService : IIncrementalUpdateService
         ISubscriberNotificationService notificationService,
         IContext context,
         IOptions<IncrementalUpdateOptions> options,
-        ILogger<IncrementalUpdateService> logger)
+        ILogger<IncrementalUpdateService> logger,
+        IProcessingLogService? processingLogService = null)
     {
         _repositoryAnalyzer = repositoryAnalyzer;
         _wikiGenerator = wikiGenerator;
@@ -36,6 +38,7 @@ public class IncrementalUpdateService : IIncrementalUpdateService
         _context = context;
         _options = options.Value;
         _logger = logger;
+        _processingLogService = processingLogService;
     }
 
     /// <inheritdoc />
@@ -137,6 +140,11 @@ public class IncrementalUpdateService : IIncrementalUpdateService
             "Processing incremental update. RepositoryId: {RepositoryId}, BranchId: {BranchId}",
             repositoryId, branchId);
 
+        if (_wikiGenerator is WikiGenerator generator)
+        {
+            generator.SetCurrentRepository(repositoryId);
+        }
+
         try
         {
             // Check for updates
@@ -148,6 +156,18 @@ public class IncrementalUpdateService : IIncrementalUpdateService
                 _logger.LogInformation(
                     "No update needed. RepositoryId: {RepositoryId}, Duration: {Duration}ms",
                     repositoryId, stopwatch.ElapsedMilliseconds);
+
+                var shortCurr = ProcessingLogFormatter.ShortCommit(checkResult.CurrentCommitId);
+                var shortPrev = ProcessingLogFormatter.ShortCommit(checkResult.PreviousCommitId);
+                var skipReason = checkResult.PreviousCommitId == checkResult.CurrentCommitId && !string.IsNullOrEmpty(checkResult.CurrentCommitId)
+                    ? $"repository unchanged at commit {shortCurr}"
+                    : $"0 changed files between {shortPrev}..{shortCurr}";
+
+                await LogProcessingSafeAsync(
+                    repositoryId,
+                    ProcessingStep.Workspace,
+                    $"[Skipped] [incremental] Incremental update skipped: {skipReason}",
+                    cancellationToken);
 
                 return new IncrementalUpdateResult
                 {
@@ -178,6 +198,25 @@ public class IncrementalUpdateService : IIncrementalUpdateService
                 .Where(bl => bl.RepositoryBranchId == branchId)
                 .ToListAsync(cancellationToken);
 
+            if (branchLanguages.Count == 0)
+            {
+                await LogProcessingSafeAsync(
+                    repositoryId,
+                    ProcessingStep.Workspace,
+                    $"[Skipped] [incremental] Skipping incremental update for branch '{branch.BranchName}': no languages configured",
+                    cancellationToken);
+            }
+
+            var shortFrom = ProcessingLogFormatter.ShortCommit(checkResult.PreviousCommitId);
+            var shortTo = ProcessingLogFormatter.ShortCommit(checkResult.CurrentCommitId);
+            var changedFiles = checkResult.ChangedFiles ?? Array.Empty<string>();
+
+            await LogProcessingSafeAsync(
+                repositoryId,
+                ProcessingStep.Workspace,
+                $"[incremental] Starting incremental update for {repository.OrgName}/{repository.RepoName}@{branch.BranchName} ({shortFrom}..{shortTo}): {changedFiles.Length} changed file(s) - {ProcessingLogFormatter.FormatChangedFilesPreview(changedFiles)}",
+                cancellationToken);
+
             // Prepare the workspace
             var workspace = await PrepareWorkspaceWithRetryAsync(
                 repository, branch.BranchName, checkResult.PreviousCommitId, cancellationToken);
@@ -196,7 +235,7 @@ public class IncrementalUpdateService : IIncrementalUpdateService
                 await _wikiGenerator.IncrementalUpdateAsync(
                     workspace,
                     branchLanguage,
-                    checkResult.ChangedFiles ?? Array.Empty<string>(),
+                    changedFiles,
                     cancellationToken);
 
                 updatedDocumentsCount++;
@@ -220,15 +259,21 @@ public class IncrementalUpdateService : IIncrementalUpdateService
             _logger.LogInformation(
                 "Incremental update completed. RepositoryId: {RepositoryId}, " +
                 "ChangedFiles: {ChangedFilesCount}, UpdatedLanguages: {UpdatedLanguagesCount}, Duration: {Duration}ms",
-                repositoryId, checkResult.ChangedFiles?.Length ?? 0,
+                repositoryId, changedFiles.Length,
                 updatedDocumentsCount, stopwatch.ElapsedMilliseconds);
+
+            await LogProcessingSafeAsync(
+                repositoryId,
+                ProcessingStep.Complete,
+                $"[incremental] Incremental update completed for {repository.OrgName}/{repository.RepoName}@{branch.BranchName} ({shortFrom}..{shortTo}): {changedFiles.Length} changed file(s), {updatedDocumentsCount} language(s) updated in {ProcessingLogFormatter.FormatDuration(stopwatch.Elapsed)}",
+                cancellationToken);
 
             return new IncrementalUpdateResult
             {
                 Success = true,
                 PreviousCommitId = checkResult.PreviousCommitId,
                 CurrentCommitId = checkResult.CurrentCommitId,
-                ChangedFilesCount = checkResult.ChangedFiles?.Length ?? 0,
+                ChangedFilesCount = changedFiles.Length,
                 UpdatedDocumentsCount = updatedDocumentsCount,
                 Duration = stopwatch.Elapsed
             };
@@ -239,6 +284,12 @@ public class IncrementalUpdateService : IIncrementalUpdateService
             _logger.LogError(ex,
                 "Incremental update failed. RepositoryId: {RepositoryId}, BranchId: {BranchId}, Duration: {Duration}ms",
                 repositoryId, branchId, stopwatch.ElapsedMilliseconds);
+
+            await LogProcessingSafeAsync(
+                repositoryId,
+                ProcessingStep.Content,
+                $"[Error] [incremental] Incremental update failed after {ProcessingLogFormatter.FormatDuration(stopwatch.Elapsed)}: {ProcessingLogFormatter.FormatExceptionSummary(ex)}",
+                cancellationToken);
 
             return new IncrementalUpdateResult
             {
@@ -334,6 +385,7 @@ public class IncrementalUpdateService : IIncrementalUpdateService
 
                 if (retryCount < _options.MaxRetryAttempts)
                 {
+                    var corruptedNote = string.Empty;
                     // Check whether the workspace is corrupted
                     if (IsWorkspaceCorrupted(ex))
                     {
@@ -342,6 +394,7 @@ public class IncrementalUpdateService : IIncrementalUpdateService
                             repository.OrgName, repository.RepoName);
 
                         await CleanupCorruptedWorkspaceAsync(repository, cancellationToken);
+                        corruptedNote = " (cleaned corrupted workspace)";
                     }
 
                     // Exponential backoff
@@ -349,6 +402,12 @@ public class IncrementalUpdateService : IIncrementalUpdateService
                     _logger.LogInformation(
                         "Retrying in {Delay}ms. Repository: {Org}/{Repo}",
                         delay, repository.OrgName, repository.RepoName);
+
+                    await LogProcessingSafeAsync(
+                        repository.Id,
+                        ProcessingStep.Workspace,
+                        $"[Retry] [incremental] Workspace preparation failed for branch '{branchName}' (attempt {retryCount}/{_options.MaxRetryAttempts}){corruptedNote}; retrying in {ProcessingLogFormatter.FormatDuration(TimeSpan.FromMilliseconds(delay))} - {ProcessingLogFormatter.FormatExceptionSummary(ex)}",
+                        cancellationToken);
 
                     await Task.Delay(delay, cancellationToken);
                 }
@@ -358,6 +417,27 @@ public class IncrementalUpdateService : IIncrementalUpdateService
         throw new InvalidOperationException(
             $"Failed to prepare workspace after {_options.MaxRetryAttempts} attempts",
             lastException);
+    }
+
+    private async Task LogProcessingSafeAsync(
+        string repositoryId,
+        ProcessingStep step,
+        string message,
+        CancellationToken cancellationToken)
+    {
+        if (_processingLogService == null)
+        {
+            return;
+        }
+
+        try
+        {
+            await _processingLogService.LogAsync(repositoryId, step, message, cancellationToken: cancellationToken);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Failed to write incremental update processing log for RepositoryId: {RepositoryId}", repositoryId);
+        }
     }
 
     /// <summary>

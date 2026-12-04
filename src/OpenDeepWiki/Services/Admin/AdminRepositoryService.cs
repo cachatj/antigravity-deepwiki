@@ -16,17 +16,20 @@ public class AdminRepositoryService : IAdminRepositoryService
     private readonly IGitPlatformService _gitPlatformService;
     private readonly IRepositoryAnalyzer _repositoryAnalyzer;
     private readonly IWikiGenerator _wikiGenerator;
+    private readonly IProcessingLogService? _processingLogService;
 
     public AdminRepositoryService(
         IContext context,
         IGitPlatformService gitPlatformService,
         IRepositoryAnalyzer repositoryAnalyzer,
-        IWikiGenerator wikiGenerator)
+        IWikiGenerator wikiGenerator,
+        IProcessingLogService? processingLogService = null)
     {
         _context = context;
         _gitPlatformService = gitPlatformService;
         _repositoryAnalyzer = repositoryAnalyzer;
         _wikiGenerator = wikiGenerator;
+        _processingLogService = processingLogService;
     }
 
     public async Task<AdminRepositoryListResponse> GetRepositoriesAsync(int page, int pageSize, string? search, int? status)
@@ -545,8 +548,21 @@ public class AdminRepositoryService : IAdminRepositoryService
             generator.SetCurrentRepository(repository.Id);
         }
 
+        var generatorStarted = false;
         try
         {
+            if (_processingLogService != null)
+            {
+                var sourceKind = ProcessingLogFormatter.IsLocalSource(repository.GitUrl)
+                    ? "local directory"
+                    : "git clone/pull";
+                await _processingLogService.LogAsync(
+                    repository.Id,
+                    ProcessingStep.Workspace,
+                    $"[Recreate] [{normalizedPath}] Admin triggered document regeneration for branch '{branch.BranchName}' ({branchLanguage.LanguageCode}); preparing workspace ({sourceKind})",
+                    cancellationToken: cancellationToken);
+            }
+
             var workspace = await _repositoryAnalyzer.PrepareWorkspaceAsync(
                 repository,
                 branch.BranchName,
@@ -555,6 +571,7 @@ public class AdminRepositoryService : IAdminRepositoryService
 
             try
             {
+                generatorStarted = true;
                 await _wikiGenerator.RegenerateDocumentAsync(
                     workspace,
                     branchLanguage,
@@ -577,6 +594,22 @@ public class AdminRepositoryService : IAdminRepositoryService
         }
         catch (Exception ex)
         {
+            if (!generatorStarted && _processingLogService != null)
+            {
+                try
+                {
+                    await _processingLogService.LogAsync(
+                        repository.Id,
+                        ProcessingStep.Workspace,
+                        $"[Error] [{normalizedPath}] Admin document regeneration failed during workspace preparation: {ProcessingLogFormatter.FormatExceptionSummary(ex)}",
+                        cancellationToken: cancellationToken);
+                }
+                catch
+                {
+                    // Do not hide the original failure
+                }
+            }
+
             return new AdminRepositoryOperationResult
             {
                 Success = false,
@@ -678,7 +711,7 @@ public class AdminRepositoryService : IAdminRepositoryService
             Id = Guid.NewGuid().ToString(),
             RepositoryId = repository.Id,
             Step = ProcessingStep.Content,
-            Message = $"Document manually updated from admin: {normalizedPath}",
+            Message = $"[{normalizedPath}] Document manually updated from admin: {ProcessingLogFormatter.FormatDocLabel(catalog.Title, normalizedPath)} ({branch.BranchName}/{branchLanguage.LanguageCode}, {ProcessingLogFormatter.FormatContentSize(docFile.Content.Length)})",
             IsAiOutput = false,
             ToolName = "AdminDocEditor",
             CreatedAt = DateTime.UtcNow

@@ -386,7 +386,7 @@
                 } else if (event.type === 'error') {
                   onError(new Error(event.data.message || '对话失败'));
                 }
-              } catch (e) {
+              } catch {
                 // 可能是纯文本内容
                 onContent(dataStr);
               }
