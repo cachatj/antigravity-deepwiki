@@ -1,0 +1,8 @@
+services:
+  opendeepwiki:
+    volumes:
+      - /Users/jcachat/code_sandbox/edna_phm_sow_airflow_pipeline:/sow-0:ro
+      - /Users/jcachat/code_sandbox/edna_phm_sow_airflow_pipeline:/sow-1:ro
+      - /Users/jcachat/code_sandbox/edna_phm_sow_airflow_pipeline:/sow-2:ro
+      - /Users/jcachat/code_sandbox/cistern-water-level-monitor:/cistern-water-level-monitor:ro
+      - /Users/jcachat/code_sandbox/cistern-water-level-monitor-eink-display:/cistern-water-level-monitor-einkdisplay:ro

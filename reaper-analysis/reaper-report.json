@@ -1,0 +1,385 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-04T22:17:58.684861+00:00",
+  "project": "/Users/jcachat/code_sandbox/antigravity-deepwiki",
+  "graph": "/Users/jcachat/code_sandbox/antigravity-deepwiki/reaper-analysis/graphify-out/graph.json",
+  "model": "google/gemma-4-e4b",
+  "options": {
+    "limit": 20,
+    "low_connectivity": null
+  },
+  "summary": {
+    "reviewed": 20,
+    "likely_dead": 12,
+    "needs_review": 0,
+    "likely_used": 8
+  },
+  "findings": [
+    {
+      "node_id": "src_opendeepwiki_chat_providers_qq_qqmodels_opendeepwiki_chat_providers_qq_qqopcode",
+      "symbol": "QQOpCode",
+      "source": "src/OpenDeepWiki/Chat/Providers/QQ/QQModels.cs",
+      "line": "L839",
+      "community": 185,
+      "incoming_connections": 0,
+      "outgoing_connections": 0,
+      "total_connections": 0,
+      "verdict": "likely_dead",
+      "confidence": 1,
+      "removal_risk": "low",
+      "reason": "No connections found (incoming or outgoing), suggesting this class is unused in the current context.",
+      "evidence": [
+        "incoming_connections: 0",
+        "outgoing_connections: 0",
+        "total_connections: 0"
+      ]
+    },
+    {
+      "node_id": "src_opendeepwiki_chat_providers_qq_qqmodels_opendeepwiki_chat_providers_qq_qqeventtype",
+      "symbol": "QQEventType",
+      "source": "src/OpenDeepWiki/Chat/Providers/QQ/QQModels.cs",
+      "line": "L890",
+      "community": 185,
+      "incoming_connections": 0,
+      "outgoing_connections": 0,
+      "total_connections": 0,
+      "verdict": "likely_dead",
+      "confidence": 1,
+      "removal_risk": "low",
+      "reason": "No connections found (incoming or outgoing), suggesting this class is unused in the current context.",
+      "evidence": [
+        "incoming_connections: 0",
+        "outgoing_connections: 0",
+        "total_connections: 0"
+      ]
+    },
+    {
+      "node_id": "src_opendeepwiki_chat_providers_qq_qqmodels_opendeepwiki_chat_providers_qq_qqmsgtype",
+      "symbol": "QQMsgType",
+      "source": "src/OpenDeepWiki/Chat/Providers/QQ/QQModels.cs",
+      "line": "L931",
+      "community": 185,
+      "incoming_connections": 0,
+      "outgoing_connections": 0,
+      "total_connections": 0,
+      "verdict": "likely_dead",
+      "confidence": 1,
+      "removal_risk": "low",
+      "reason": "No connections found (incoming or outgoing), suggesting this class is unused in the current context.",
+      "evidence": [
+        "incoming_connections: 0",
+        "outgoing_connections: 0",
+        "total_connections: 0"
+      ]
+    },
+    {
+      "node_id": "src_opendeepwiki_chat_providers_wechat_wechatmodels_opendeepwiki_chat_providers_wechat_wechatmsgtype",
+      "symbol": "WeChatMsgType",
+      "source": "src/OpenDeepWiki/Chat/Providers/WeChat/WeChatModels.cs",
+      "line": "L428",
+      "community": 224,
+      "incoming_connections": 0,
+      "outgoing_connections": 0,
+      "total_connections": 0,
+      "verdict": "likely_dead",
+      "confidence": 1,
+      "removal_risk": "low",
+      "reason": "No connections found (incoming or outgoing), suggesting this class is unused in the current context.",
+      "evidence": [
+        "incoming_connections: 0",
+        "outgoing_connections: 0",
+        "total_connections: 0"
+      ]
+    },
+    {
+      "node_id": "src_opendeepwiki_exportassets_mermaid_min_createscripturl",
+      "symbol": "createScriptURL()",
+      "source": "src/OpenDeepWiki/ExportAssets/mermaid.min.js",
+      "line": "L2",
+      "community": 0,
+      "incoming_connections": 0,
+      "outgoing_connections": 0,
+      "total_connections": 0,
+      "verdict": "likely_dead",
+      "confidence": 1,
+      "removal_risk": "low",
+      "reason": "The provided source excerpt shows no evidence of this function being called or used within the context of the file, suggesting it is unused code.",
+      "evidence": [
+        "incoming_connections: 0",
+        "outgoing_connections: 0",
+        "total_connections: 0"
+      ]
+    },
+    {
+      "node_id": "src_opendeepwiki_exportassets_mermaid_min_fracden",
+      "symbol": "fracDen()",
+      "source": "src/OpenDeepWiki/ExportAssets/mermaid.min.js",
+      "line": "L2",
+      "community": 0,
+      "incoming_connections": 0,
+      "outgoing_connections": 0,
+      "total_connections": 0,
+      "verdict": "likely_dead",
+      "confidence": 1,
+      "removal_risk": "low",
+      "reason": "The provided source excerpt shows no evidence of this function being called or used within the context of the file, suggesting it is unused code.",
+      "evidence": [
+        "incoming_connections: 0",
+        "outgoing_connections: 0",
+        "total_connections: 0"
+      ]
+    },
+    {
+      "node_id": "src_opendeepwiki_exportassets_mermaid_min_fracnum",
+      "symbol": "fracNum()",
+      "source": "src/OpenDeepWiki/ExportAssets/mermaid.min.js",
+      "line": "L2",
+      "community": 0,
+      "incoming_connections": 0,
+      "outgoing_connections": 0,
+      "total_connections": 0,
+      "verdict": "likely_dead",
+      "confidence": 1,
+      "removal_risk": "low",
+      "reason": "The provided source excerpt shows no evidence of this function being called or used within the context of the file, suggesting it is unused code.",
+      "evidence": [
+        "incoming_connections: 0",
+        "outgoing_connections: 0",
+        "total_connections: 0"
+      ]
+    },
+    {
+      "node_id": "src_opendeepwiki_exportassets_mermaid_min_hy",
+      "symbol": "hY()",
+      "source": "src/OpenDeepWiki/ExportAssets/mermaid.min.js",
+      "line": "L2",
+      "community": 0,
+      "incoming_connections": 0,
+      "outgoing_connections": 0,
+      "total_connections": 0,
+      "verdict": "likely_dead",
+      "confidence": 1,
+      "removal_risk": "low",
+      "reason": "The provided source excerpt shows no evidence of this function being called or used within the context of the file, suggesting it is unused code.",
+      "evidence": [
+        "incoming_connections: 0",
+        "outgoing_connections: 0",
+        "total_connections: 0"
+      ]
+    },
+    {
+      "node_id": "src_opendeepwiki_exportassets_mermaid_min_istight",
+      "symbol": "isTight()",
+      "source": "src/OpenDeepWiki/ExportAssets/mermaid.min.js",
+      "line": "L2",
+      "community": 0,
+      "incoming_connections": 0,
+      "outgoing_connections": 0,
+      "total_connections": 0,
+      "verdict": "likely_dead",
+      "confidence": 1,
+      "removal_risk": "low",
+      "reason": "The provided source excerpt shows no evidence of this function being called or used within the current context. It appears to be an internal utility function related to icon/SVG processing, but without usage evidence, it is a candidate for@",
+      "evidence": [
+        "incoming_connections: 0",
+        "outgoing_connections: 0",
+        "total_connections: 0"
+      ]
+    },
+    {
+      "node_id": "src_opendeepwiki_exportassets_mermaid_min_istrusted",
+      "symbol": "isTrusted()",
+      "source": "src/OpenDeepWiki/ExportAssets/mermaid.min.js",
+      "line": "L2",
+      "community": 0,
+      "incoming_connections": 0,
+      "outgoing_connections": 0,
+      "total_connections": 0,
+      "verdict": "likely_dead",
+      "confidence": 1,
+      "removal_risk": "low",
+      "reason": "The provided source excerpt shows no evidence of this function being called or used within the current context. It appears to be an internal utility function related to icon/SVG processing, but without usage evidence, it is a candidate for@",
+      "evidence": [
+        "incoming_connections: 0",
+        "outgoing_connections: 0",
+        "total_connections: 0"
+      ]
+    },
+    {
+      "node_id": "src_opendeepwiki_exportassets_mermaid_min_my",
+      "symbol": "mY()",
+      "source": "src/OpenDeepWiki/ExportAssets/mermaid.min.js",
+      "line": "L2",
+      "community": 0,
+      "incoming_connections": 0,
+      "outgoing_connections": 0,
+      "total_connections": 0,
+      "verdict": "likely_dead",
+      "confidence": 1,
+      "removal_risk": "low",
+      "reason": "The provided source excerpt shows no evidence of this function being called or used within the current context. It appears to be an internal utility function related to icon/SVG processing, but without usage evidence, it is a candidate for@",
+      "evidence": [
+        "incoming_connections: 0",
+        "outgoing_connections: 0",
+        "total_connections: 0"
+      ]
+    },
+    {
+      "node_id": "src_opendeepwiki_exportassets_mermaid_min_oae",
+      "symbol": "oAe()",
+      "source": "src/OpenDeepWiki/ExportAssets/mermaid.min.js",
+      "line": "L2",
+      "community": 0,
+      "incoming_connections": 0,
+      "outgoing_connections": 0,
+      "total_connections": 0,
+      "verdict": "likely_dead",
+      "confidence": 1,
+      "removal_risk": "low",
+      "reason": "The provided source excerpt shows no evidence of this function being called or used within the current context. It appears to be an internal utility function related to icon/SVG processing, but without usage evidence, it is a candidate for@",
+      "evidence": [
+        "incoming_connections: 0",
+        "outgoing_connections: 0",
+        "total_connections: 0"
+      ]
+    },
+    {
+      "node_id": "src_opendeepwiki_chat_providers_wechat_wechatmodels_opendeepwiki_chat_providers_wechat_wechateventtype",
+      "symbol": "WeChatEventType",
+      "source": "src/OpenDeepWiki/Chat/Providers/WeChat/WeChatModels.cs",
+      "line": "L484",
+      "community": 224,
+      "incoming_connections": 0,
+      "outgoing_connections": 0,
+      "total_connections": 0,
+      "verdict": "likely_used",
+      "confidence": 1,
+      "removal_risk": "low",
+      "reason": "This class contains constants (Subscribe, Unsubscribe, Scan) that define specific WeChat event types. Given the context of a chat provider integration, these constants are likely used to handle incoming or outgoing WeChat events and thus it",
+      "evidence": [
+        "L489: public const string Subscribe = \"subscribe\";",
+        "L494: public const string Unsubscribe = \"unsubscribe\";",
+        "L499: public const string Scan = \"SCAN\";"
+      ]
+    },
+    {
+      "node_id": "src_opendeepwiki_exportassets_highlight_min_c",
+      "symbol": "c()",
+      "source": "src/OpenDeepWiki/ExportAssets/highlight.min.js",
+      "line": "L43",
+      "community": 27,
+      "incoming_connections": 0,
+      "outgoing_connections": 0,
+      "total_connections": 0,
+      "verdict": "likely_used",
+      "confidence": 1,
+      "removal_risk": "low",
+      "reason": "This function `c(e)` is used to convert various inputs into a string representation, likely for regex or parsing operations within the highlighting library. It is part of the core logic of `highlight.min.js` and appears to be actively used.",
+      "evidence": [
+        "L44: function c(e){return e?\"string\"==typeof e?e:e.source:null}"
+      ]
+    },
+    {
+      "node_id": "src_opendeepwiki_exportassets_highlight_min_k",
+      "symbol": "k()",
+      "source": "src/OpenDeepWiki/ExportAssets/highlight.min.js",
+      "line": "L280",
+      "community": 27,
+      "incoming_connections": 0,
+      "outgoing_connections": 0,
+      "total_connections": 0,
+      "verdict": "likely_used",
+      "confidence": 1,
+      "removal_risk": "low",
+      "reason": "This function `k(e)` is used to map input strings (like language names) to internal identifiers (`i`) within the highlighting library. It is part of the core initialization and configuration logic.",
+      "evidence": [
+        "L280: function k(e,{languageName:n}){\"string\"==typeof e&&(e=[e]),e.forEach((e=>{\n   281 | i[e.toLowerCase()]=n}))}"
+      ]
+    },
+    {
+      "node_id": "src_opendeepwiki_exportassets_mermaid_min_g6e",
+      "symbol": "G6e()",
+      "source": "src/OpenDeepWiki/ExportAssets/mermaid.min.js",
+      "line": "L1",
+      "community": 0,
+      "incoming_connections": 0,
+      "outgoing_connections": 0,
+      "total_connections": 0,
+      "verdict": "likely_used",
+      "confidence": 1,
+      "removal_risk": "low",
+      "reason": "This file contains the complete implementation of a Mermaid diagram renderer. It is essential for rendering diagrams and must be considered actively used if the feature is enabled.",
+      "evidence": [
+        "L1: \"use strict\";var __esbuild_esm_mermaid_nm;(__esbuild_esm_mermaid_nm||={}).mermaid=(()=>{... // large body of code for Mermaid rendering operations ... })"
+      ]
+    },
+    {
+      "node_id": "src_opendeepwiki_exportassets_mermaid_min_h2_r",
+      "symbol": "r()",
+      "source": "src/OpenDeepWiki/ExportAssets/mermaid.min.js",
+      "line": "L1",
+      "community": 32,
+      "incoming_connections": 0,
+      "outgoing_connections": 0,
+      "total_connections": 0,
+      "verdict": "likely_used",
+      "confidence": 1,
+      "removal_risk": "low",
+      "reason": "This node appears to be part of the main library initialization and contains core functions for handling Mermaid diagram generation, including SVG conversion (`iconToSVG`) and HTML creation (`iconToHTML`). It is a foundational part of the `",
+      "evidence": [
+        "The code contains initialization logic (`R3`, `zW`) and core functions like `iconToSVG` (via `O8`, `P8`), which are essential for the library's functionality. The presence of these functions indicates active use in the application context."
+      ]
+    },
+    {
+      "node_id": "src_opendeepwiki_exportassets_mermaid_min_yf_t",
+      "symbol": "T()",
+      "source": "src/OpenDeepWiki/ExportAssets/mermaid.min.js",
+      "line": "L2",
+      "community": 50,
+      "incoming_connections": 0,
+      "outgoing_connections": 0,
+      "total_connections": 0,
+      "verdict": "likely_used",
+      "confidence": 1,
+      "removal_risk": "low",
+      "reason": "This node contains the same core library initialization and functions as `src_opendeepwiki_exportassets_mermaid_min_h2_r`, including SVG conversion and HTML creation. It is functionally coupled with the main library entry point.",
+      "evidence": [
+        "The code contains initialization logic (`R3`, `zW`) and core functions for handling Mermaid diagram generation, including SVG conversion (`iconToSVG`) and HTML creation (`iconToHTML`). The presence of these functions indicates active use in"
+      ]
+    },
+    {
+      "node_id": "src_opendeepwiki_exportassets_mermaid_min_cramp",
+      "symbol": "cramp()",
+      "source": "src/OpenDeepWiki/ExportAssets/mermaid.min.js",
+      "line": "L2",
+      "community": 0,
+      "incoming_connections": 0,
+      "outgoing_connections": 0,
+      "total_connections": 0,
+      "verdict": "likely_used",
+      "confidence": 1,
+      "removal_risk": "low",
+      "reason": "This node also contains the core library initialization and functions for Mermaid diagram generation, including SVG conversion (`iconToSVG`) and HTML creation (`iconToHTML`). It is functionally coupled with the main library entry point.",
+      "evidence": [
+        "The code contains initialization logic (`R3`, `zW`) and core functions for handling Mermaid diagram generation, including SVG conversion (`iconToSVG`) and HTML creation (`iconToHTML`). The presence of these functions indicates active use in"
+      ]
+    },
+    {
+      "node_id": "src_opendeepwiki_exportassets_mermaid_min_createhtml",
+      "symbol": "createHTML()",
+      "source": "src/OpenDeepWiki/ExportAssets/mermaid.min.js",
+      "line": "L2",
+      "community": 0,
+      "incoming_connections": 0,
+      "outgoing_connections": 0,
+      "total_connections": 0,
+      "verdict": "likely_used",
+      "confidence": 1,
+      "removal_risk": "low",
+      "reason": "This node contains the core library initialization and functions for Mermaid diagram generation, including SVG conversion (`iconToSVG`) and HTML creation (`iconToHTML`). It is functionally coupled with the main library entry point.",
+      "evidence": [
+        "The code contains initialization logic (`R3`, `zW`) and core functions for handling Mermaid diagram generation, including SVG conversion (`iconToSVG`) and HTML creation (`iconToHTML`). The presence of these functions indicates active use in"
+      ]
+    }
+  ]
+}
