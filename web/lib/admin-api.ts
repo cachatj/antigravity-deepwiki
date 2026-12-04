@@ -689,6 +689,7 @@ export interface ModelConnectionTestRequest {
   provider?: string;
   endpoint?: string;
   apiKey?: string;
+  modelConfigId?: string;
 }
 
 export interface ModelConnectionTestResult {

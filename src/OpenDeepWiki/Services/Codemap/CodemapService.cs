@@ -604,11 +604,29 @@ public sealed class CodemapService : ICodemapService
             _logger.LogDebug(ex, "Could not query ModelConfigs; falling back to WikiGeneratorOptions");
         }
 
-        var model = !string.IsNullOrWhiteSpace(_wikiOptions.ContentModel)
-            ? _wikiOptions.ContentModel
-            : _wikiOptions.CatalogModel;
+        var contentOptions = _wikiOptions.GetContentRequestOptions();
+        if (contentOptions.RequestType.HasValue || !string.IsNullOrWhiteSpace(contentOptions.ApiKey))
+        {
+            var model = !string.IsNullOrWhiteSpace(_wikiOptions.ContentModel)
+                ? _wikiOptions.ContentModel
+                : _wikiOptions.CatalogModel;
 
-        return (model, _wikiOptions.GetContentRequestOptions());
+            return (model, contentOptions);
+        }
+
+        // Fall back to AiRequestOptions / CHAT_* env vars if WikiGeneratorOptions has no provider/key
+        var resolvedAi = AgentFactory.ResolveOptions(null, allowEnvironmentFallback: true);
+        var fallbackModel = AgentFactory.ResolveModel(
+            Environment.GetEnvironmentVariable("CHAT_MODEL"),
+            resolvedAi.RequestType ?? AiRequestType.OpenAI);
+        if (string.IsNullOrWhiteSpace(fallbackModel))
+        {
+            fallbackModel = !string.IsNullOrWhiteSpace(_wikiOptions.ContentModel)
+                ? _wikiOptions.ContentModel
+                : _wikiOptions.CatalogModel;
+        }
+
+        return (fallbackModel, resolvedAi);
     }
 
     private async Task<CodemapData> GenerateSkeletonWithRetriesAsync(

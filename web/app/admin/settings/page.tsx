@@ -200,11 +200,13 @@ export default function AdminSettingsPage() {
   const handleTestEndpoint = useCallback(
     async (endpointKey: string, prefix: string) => {
       setTestingKey(endpointKey);
+      const provider = editedValues[`${prefix}_REQUEST_TYPE`]?.trim() || "OpenAI";
+      const rawEndpoint = editedValues[endpointKey]?.trim();
+      const endpoint = rawEndpoint || (provider === "LMStudio" ? LM_STUDIO_LOCAL_ENDPOINT : undefined);
       try {
-        const endpoint = editedValues[endpointKey]?.trim() || LM_STUDIO_LOCAL_ENDPOINT;
         const apiKey = editedValues[`${prefix}_API_KEY`]?.trim() || undefined;
         const result = await testModelConnection({
-          provider: "LMStudio",
+          provider,
           endpoint,
           apiKey,
         });
@@ -223,7 +225,7 @@ export default function AdminSettingsPage() {
           ...prev,
           [endpointKey]: {
             connected: false,
-            endpoint: editedValues[endpointKey] || LM_STUDIO_LOCAL_ENDPOINT,
+            endpoint: endpoint || "",
             message,
             models: [],
           },
@@ -561,11 +563,13 @@ export default function AdminSettingsPage() {
                                                 : undefined
                                             }
                                           />
-                                          {isEndpointField && isLmStudioContext && settingPrefix && (
+                                          {isEndpointField && settingPrefix && (
                                             <div className="space-y-2">
-                                              <p className="text-xs text-muted-foreground">
-                                                {t('admin.settings.lmStudioEndpointHelper')}
-                                              </p>
+                                              {isLmStudioContext && (
+                                                <p className="text-xs text-muted-foreground">
+                                                  {t('admin.settings.lmStudioEndpointHelper')}
+                                                </p>
+                                              )}
                                               <Button
                                                 type="button"
                                                 variant="outline"

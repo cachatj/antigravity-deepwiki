@@ -433,14 +433,37 @@ public class AdminToolsService : IAdminToolsService
         ModelConnectionTestRequest request,
         CancellationToken cancellationToken = default)
     {
-        var providerType = AgentFactory.TryParseRequestType(request.Provider);
+        var effectiveProvider = request.Provider;
+        var effectiveEndpoint = request.Endpoint;
+        var effectiveApiKey = request.ApiKey;
+
+        if (!string.IsNullOrWhiteSpace(request.ModelConfigId))
+        {
+            var savedModel = await _context.ModelConfigs
+                .AsNoTracking()
+                .FirstOrDefaultAsync(m => m.Id == request.ModelConfigId && !m.IsDeleted, cancellationToken);
+
+            if (savedModel != null)
+            {
+                if (string.IsNullOrWhiteSpace(effectiveProvider))
+                {
+                    effectiveProvider = savedModel.Provider;
+                }
+                if (string.IsNullOrWhiteSpace(effectiveEndpoint))
+                {
+                    effectiveEndpoint = savedModel.Endpoint;
+                }
+                if (string.IsNullOrWhiteSpace(effectiveApiKey))
+                {
+                    effectiveApiKey = savedModel.ApiKey;
+                }
+            }
+        }
+
+        var providerType = AgentFactory.TryParseRequestType(effectiveProvider);
         var isLmStudio = providerType == AiRequestType.LMStudio;
 
-        var normalizedEndpoint = isLmStudio
-            ? AgentFactory.NormalizeLmStudioEndpoint(request.Endpoint)
-            : string.IsNullOrWhiteSpace(request.Endpoint)
-                ? AgentFactory.DefaultOpenAiEndpoint
-                : request.Endpoint.Trim().TrimEnd('/');
+        var normalizedEndpoint = NormalizeTestEndpoint(providerType, effectiveEndpoint);
 
         if (!Uri.TryCreate(normalizedEndpoint, UriKind.Absolute, out var baseUri) ||
             (baseUri.Scheme != Uri.UriSchemeHttp && baseUri.Scheme != Uri.UriSchemeHttps))
@@ -453,7 +476,7 @@ public class AdminToolsService : IAdminToolsService
             };
         }
 
-        var modelsUrl = $"{normalizedEndpoint.TrimEnd('/')}/models";
+        var modelsUrl = BuildModelsDiscoveryUrl(providerType, normalizedEndpoint);
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeoutCts.CancelAfter(TimeSpan.FromSeconds(10));
 
@@ -466,10 +489,7 @@ public class AdminToolsService : IAdminToolsService
 
             using var httpRequest = new HttpRequestMessage(HttpMethod.Get, modelsUrl);
             httpRequest.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
-            if (!string.IsNullOrWhiteSpace(request.ApiKey))
-            {
-                httpRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", request.ApiKey.Trim());
-            }
+            ApplyProviderAuthHeaders(httpRequest, providerType, effectiveApiKey);
 
             using var response = await httpClient.SendAsync(httpRequest, timeoutCts.Token);
             if (!response.IsSuccessStatusCode)
@@ -553,6 +573,71 @@ public class AdminToolsService : IAdminToolsService
         }
     }
 
+    internal static string NormalizeTestEndpoint(AiRequestType? providerType, string? endpoint)
+    {
+        var trimmed = string.IsNullOrWhiteSpace(endpoint) ? null : endpoint.Trim().TrimEnd('/');
+
+        return providerType switch
+        {
+            AiRequestType.LMStudio => AgentFactory.NormalizeLmStudioEndpoint(endpoint),
+            AiRequestType.Gemini => trimmed ?? AgentFactory.DefaultGeminiEndpoint,
+            AiRequestType.Anthropic => trimmed == null
+                ? AgentFactory.DefaultAnthropicEndpoint
+                : trimmed.EndsWith("/messages", StringComparison.OrdinalIgnoreCase)
+                    ? trimmed[..^"/messages".Length]
+                    : trimmed,
+            AiRequestType.AzureOpenAI => trimmed ?? string.Empty,
+            _ => trimmed ?? AgentFactory.DefaultOpenAiEndpoint
+        };
+    }
+
+    internal static string BuildModelsDiscoveryUrl(AiRequestType? providerType, string normalizedEndpoint)
+    {
+        var baseUrl = normalizedEndpoint.TrimEnd('/');
+        if (providerType == AiRequestType.AzureOpenAI)
+        {
+            if (baseUrl.EndsWith("/openai/v1", StringComparison.OrdinalIgnoreCase))
+            {
+                return $"{baseUrl}/models";
+            }
+
+            return baseUrl.Contains("/openai", StringComparison.OrdinalIgnoreCase)
+                ? $"{baseUrl}/models?api-version=2024-10-21"
+                : $"{baseUrl}/openai/models?api-version=2024-10-21";
+        }
+
+        return $"{baseUrl}/models";
+    }
+
+    internal static void ApplyProviderAuthHeaders(
+        HttpRequestMessage httpRequest,
+        AiRequestType? providerType,
+        string? apiKey)
+    {
+        if (string.IsNullOrWhiteSpace(apiKey))
+        {
+            return;
+        }
+
+        var trimmedKey = apiKey.Trim();
+        switch (providerType)
+        {
+            case AiRequestType.Gemini:
+                httpRequest.Headers.TryAddWithoutValidation("x-goog-api-key", trimmedKey);
+                break;
+            case AiRequestType.Anthropic:
+                httpRequest.Headers.TryAddWithoutValidation("x-api-key", trimmedKey);
+                httpRequest.Headers.TryAddWithoutValidation("anthropic-version", "2023-06-01");
+                break;
+            case AiRequestType.AzureOpenAI:
+                httpRequest.Headers.TryAddWithoutValidation("api-key", trimmedKey);
+                break;
+            default:
+                httpRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", trimmedKey);
+                break;
+        }
+    }
+
     internal static List<string> ParseModelIdsFromJson(string json)
     {
         if (string.IsNullOrWhiteSpace(json))
@@ -610,7 +695,15 @@ public class AdminToolsService : IAdminToolsService
                     var name = nameElement.GetString();
                     if (!string.IsNullOrWhiteSpace(name))
                     {
-                        target.Add(name.Trim());
+                        var cleaned = name.Trim();
+                        if (cleaned.StartsWith("models/", StringComparison.OrdinalIgnoreCase))
+                        {
+                            cleaned = cleaned["models/".Length..];
+                        }
+                        if (!string.IsNullOrWhiteSpace(cleaned))
+                        {
+                            target.Add(cleaned);
+                        }
                     }
                 }
             }

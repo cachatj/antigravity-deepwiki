@@ -12,6 +12,7 @@ using OpenDeepWiki.Chat.Exceptions;
 using OpenDeepWiki.EFCore;
 using OpenDeepWiki.Entities;
 using OpenDeepWiki.Services.Repositories;
+using OpenDeepWiki.Services.Wiki;
 using GitRepository = LibGit2Sharp.Repository;
 
 namespace OpenDeepWiki.Services.Chat;
@@ -204,12 +205,17 @@ public interface IChatAssistantService
 /// </summary>
 public class ChatAssistantService : IChatAssistantService
 {
+    public const string EnvDefaultModelId = "env-default";
+    public const string EnvWikiFallbackModelId = "env-wiki-default";
+
     private readonly IContext _context;
     private readonly IContextFactory _contextFactory;
     private readonly AgentFactory _agentFactory;
     private readonly IMcpToolConverter _mcpToolConverter;
     private readonly ISkillToolConverter _skillToolConverter;
     private readonly RepositoryAnalyzerOptions _repoOptions;
+    private readonly WikiGeneratorOptions _wikiOptions;
+    private readonly AiRequestOptions _aiOptions;
     private readonly IChatLogService _chatLogService;
     private readonly ILogger<ChatAssistantService> _logger;
 
@@ -221,7 +227,9 @@ public class ChatAssistantService : IChatAssistantService
         ISkillToolConverter skillToolConverter,
         IOptions<RepositoryAnalyzerOptions> repoOptions,
         IChatLogService chatLogService,
-        ILogger<ChatAssistantService> logger)
+        ILogger<ChatAssistantService> logger,
+        IOptions<WikiGeneratorOptions>? wikiOptions = null,
+        IOptions<AiRequestOptions>? aiOptions = null)
     {
         _context = context;
         _contextFactory = contextFactory;
@@ -229,6 +237,8 @@ public class ChatAssistantService : IChatAssistantService
         _mcpToolConverter = mcpToolConverter;
         _skillToolConverter = skillToolConverter;
         _repoOptions = repoOptions.Value;
+        _wikiOptions = wikiOptions?.Value ?? new WikiGeneratorOptions();
+        _aiOptions = aiOptions?.Value ?? new AiRequestOptions();
         _chatLogService = chatLogService;
         _logger = logger;
     }
@@ -237,20 +247,67 @@ public class ChatAssistantService : IChatAssistantService
     public async Task<ChatAssistantConfigDto> GetConfigAsync(CancellationToken cancellationToken = default)
     {
         var config = await _context.ChatAssistantConfigs
-            .FirstOrDefaultAsync(cancellationToken);
+            .FirstOrDefaultAsync(c => !c.IsDeleted, cancellationToken);
+
+        var envFallback = TryBuildEnvFallbackModelConfig();
+        var activeDbModels = await _context.ModelConfigs
+            .Where(m => m.IsActive && !m.IsDeleted)
+            .OrderByDescending(m => m.IsDefault)
+            .ThenBy(m => m.CreatedAt)
+            .ToListAsync(cancellationToken);
 
         if (config == null)
         {
+            if (activeDbModels.Count > 0)
+            {
+                var enabledIds = activeDbModels.Select(m => m.Id).ToList();
+                return new ChatAssistantConfigDto
+                {
+                    IsEnabled = true,
+                    EnabledModelIds = enabledIds,
+                    DefaultModelId = enabledIds[0],
+                    EnableImageUpload = false
+                };
+            }
+
+            if (envFallback != null)
+            {
+                return new ChatAssistantConfigDto
+                {
+                    IsEnabled = true,
+                    EnabledModelIds = new List<string> { EnvDefaultModelId },
+                    DefaultModelId = EnvDefaultModelId,
+                    EnableImageUpload = false
+                };
+            }
+
             return new ChatAssistantConfigDto { IsEnabled = false };
+        }
+
+        var enabledModelIds = ParseJsonArray(config.EnabledModelIds);
+        var defaultModelId = config.DefaultModelId;
+
+        if (config.IsEnabled && enabledModelIds.Count == 0)
+        {
+            if (activeDbModels.Count > 0)
+            {
+                enabledModelIds.AddRange(activeDbModels.Select(m => m.Id));
+                defaultModelId ??= enabledModelIds[0];
+            }
+            else if (envFallback != null)
+            {
+                enabledModelIds.Add(EnvDefaultModelId);
+                defaultModelId ??= EnvDefaultModelId;
+            }
         }
 
         return new ChatAssistantConfigDto
         {
             IsEnabled = config.IsEnabled,
-            EnabledModelIds = ParseJsonArray(config.EnabledModelIds),
+            EnabledModelIds = enabledModelIds,
             EnabledMcpIds = ParseJsonArray(config.EnabledMcpIds),
             EnabledSkillIds = ParseJsonArray(config.EnabledSkillIds),
-            DefaultModelId = config.DefaultModelId,
+            DefaultModelId = defaultModelId,
             EnableImageUpload = config.EnableImageUpload
         };
     }
@@ -267,6 +324,8 @@ public class ChatAssistantService : IChatAssistantService
 
         var models = await _context.ModelConfigs
             .Where(m => config.EnabledModelIds.Contains(m.Id) && m.IsActive && !m.IsDeleted)
+            .OrderByDescending(m => m.IsDefault)
+            .ThenBy(m => m.CreatedAt)
             .Select(m => new ModelConfigDto
             {
                 Id = m.Id,
@@ -278,6 +337,24 @@ public class ChatAssistantService : IChatAssistantService
                 IsEnabled = true // All returned models are enabled
             })
             .ToListAsync(cancellationToken);
+
+        if (config.EnabledModelIds.Contains(EnvDefaultModelId))
+        {
+            var envFallback = TryBuildEnvFallbackModelConfig();
+            if (envFallback != null)
+            {
+                models.Add(new ModelConfigDto
+                {
+                    Id = envFallback.Id,
+                    Name = envFallback.Name,
+                    Provider = envFallback.Provider,
+                    ModelId = envFallback.ModelId,
+                    Description = envFallback.Description,
+                    IsDefault = models.Count == 0 || config.DefaultModelId == EnvDefaultModelId,
+                    IsEnabled = true
+                });
+            }
+        }
 
         return models;
     }
@@ -362,9 +439,9 @@ public class ChatAssistantService : IChatAssistantService
         }
 
 
-        // Validate model
-        var modelConfig = await GetModelConfigAsync(request.ModelId, config, cancellationToken);
-        if (modelConfig == null)
+        // Validate model and build ordered fallback chain
+        var candidates = await ResolveCandidateModelsAsync(request.ModelId, config, cancellationToken);
+        if (candidates.Count == 0)
         {
             yield return new SSEEvent
             {
@@ -378,22 +455,29 @@ public class ChatAssistantService : IChatAssistantService
         // Build tools
         var tools = new List<AITool>();
 
-        // Calculate repository path from Owner/Repo
-        var repositoryPath = GetRepositoryPath(request.Context.Owner, request.Context.Repo);
+        // Resolve repository path (supports local directory mounts and cloned Git repos)
+        var (repositoryPath, isLocalDirectory) = await ResolveRepositoryDirectoryAsync(
+            request.Context.Owner,
+            request.Context.Repo,
+            cancellationToken);
 
-        // Initialize GitTool with calculated repository path
+        // Initialize GitTool with resolved repository path
         GitTool? gitTool = null;
-        if (Directory.Exists(repositoryPath))
+        if (!string.IsNullOrEmpty(repositoryPath) && Directory.Exists(repositoryPath))
         {
             try
             {
-                // Checkout to the specified branch before initializing GitTool
-                CheckoutBranch(repositoryPath, request.Context.Branch);
+                // Never mutate or checkout user-owned / read-only local directory mounts
+                if (!isLocalDirectory)
+                {
+                    CheckoutBranch(repositoryPath, request.Context.Branch);
+                }
 
                 gitTool = new GitTool(repositoryPath);
                 tools.AddRange(gitTool.GetTools());
-                _logger.LogInformation("GitTool initialized for {Owner}/{Repo}@{Branch} with path {RepoPath}",
-                    request.Context.Owner, request.Context.Repo, request.Context.Branch, repositoryPath);
+                _logger.LogInformation(
+                    "GitTool initialized for {Owner}/{Repo}@{Branch} with path {RepoPath} (localDirectory={IsLocal})",
+                    request.Context.Owner, request.Context.Repo, request.Context.Branch, repositoryPath, isLocalDirectory);
             }
             catch (Exception ex)
             {
@@ -403,7 +487,8 @@ public class ChatAssistantService : IChatAssistantService
         }
         else
         {
-            _logger.LogWarning("Repository path does not exist: {RepoPath}", repositoryPath);
+            _logger.LogWarning("Repository path does not exist for {Owner}/{Repo}",
+                request.Context.Owner, request.Context.Repo);
         }
 
         // Add ChatDocReaderTool with dynamic catalog
@@ -466,20 +551,6 @@ public class ChatAssistantService : IChatAssistantService
             }
         };
 
-        var requestOptions = new AiRequestOptions
-        {
-            ApiKey = modelConfig.ApiKey,
-            Endpoint = modelConfig.Endpoint,
-            RequestType = ParseRequestType(modelConfig.Provider)
-        };
-
-        var (chatClient, _) = _agentFactory.CreateChatClientWithTools(
-            modelConfig.ModelId,
-            tools.ToArray(),
-            runOptions,
-            requestOptions);
-
-
         // Build chat messages with system prompt
         var chatMessages = new List<ChatMessage>
         {
@@ -507,116 +578,223 @@ public class ChatAssistantService : IChatAssistantService
             };
         }
 
-        // Stream response
+        // Stream response with runtime fallback across candidate models
         var inputTokens = 0;
         var outputTokens = 0;
+        ModelConfig usedModel = candidates[0];
 
-
-
-        var openAiToolCalls = new Dictionary<int, (string Id, string Name, System.Text.StringBuilder Args)>();
-
-        await foreach (var update in
-                          AgentRunner.RunStreamingAsync(chatClient, chatMessages, runOptions, cancellationToken))
+        for (var candidateIndex = 0; candidateIndex < candidates.Count; candidateIndex++)
         {
-            if (!string.IsNullOrEmpty(update.Text))
+            var modelConfig = candidates[candidateIndex];
+            var hasEmittedOutput = false;
+            Exception? candidateException = null;
+
+            var requestOptions = new AiRequestOptions
             {
-                yield return new SSEEvent
-                {
-                    Type = SSEEventType.Content,
-                    Data = update.Text
-                };
+                ApiKey = modelConfig.ApiKey,
+                Endpoint = modelConfig.Endpoint,
+                RequestType = ParseRequestType(modelConfig.Provider)
+            };
+
+            IAsyncEnumerator<ChatResponseUpdate>? enumerator = null;
+            try
+            {
+                var (chatClient, _) = _agentFactory.CreateChatClientWithTools(
+                    modelConfig.ModelId,
+                    tools.ToArray(),
+                    runOptions,
+                    requestOptions);
+
+                enumerator = AgentRunner.RunStreamingAsync(chatClient, chatMessages, runOptions, cancellationToken)
+                    .GetAsyncEnumerator(cancellationToken);
             }
-            
-            // handle tool results
-            if (update.RawRepresentation is OpenAI.Chat.StreamingChatCompletionUpdate chatCompletionUpdate &&
-                chatCompletionUpdate.ToolCallUpdates.Count > 0)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                foreach (var toolCall in chatCompletionUpdate.ToolCallUpdates)
-                {
-                    var index = toolCall.Index;
-
-                    // if this is the start of a tool call, initialize tracking
-                    if (!string.IsNullOrEmpty(toolCall.FunctionName))
-                    {
-                        var toolId = toolCall.ToolCallId ?? Guid.NewGuid().ToString();
-                        openAiToolCalls[index] = (toolId, toolCall.FunctionName, new System.Text.StringBuilder());
-
-                       // send initial tool call event with empty arguments
-                        yield return new SSEEvent
-                        {
-                            Type = SSEEventType.ToolCall,
-                            Data = new ToolCallDto
-                            {
-                                Id = toolId,
-                                Name = toolCall.FunctionName,
-                                Arguments = null
-                            }
-                        };
-                    }
-
-                    var str = Encoding.UTF8.GetString(toolCall.FunctionArgumentsUpdate);
-                    // concatenate argument updates for this tool call
-                    if (!string.IsNullOrEmpty(str) && openAiToolCalls.ContainsKey(index))
-                    {
-                        openAiToolCalls[index].Args.Append(str);
-                    }
-                }
+                candidateException = ex;
             }
 
-            // handle tool call completions for OpenAI streaming format (based on finish reason)
-            if (update.RawRepresentation is OpenAI.Chat.StreamingChatCompletionUpdate finishUpdate)
+            if (enumerator != null)
             {
-                var finishReason = finishUpdate.FinishReason;
-                if (finishReason == OpenAI.Chat.ChatFinishReason.ToolCalls)
+                var openAiToolCalls = new Dictionary<int, (string Id, string Name, System.Text.StringBuilder Args)>();
+                try
                 {
-                    // send tool call events for all completed tool calls
-                    foreach (var kvp in openAiToolCalls)
+                    while (true)
                     {
-                        var (id, name, args) = kvp.Value;
-                        var argsStr = args.ToString();
-                        Dictionary<string, object>? arguments = null;
-
-                        if (!string.IsNullOrEmpty(argsStr))
+                        ChatResponseUpdate update;
+                        try
                         {
-                            try
+                            if (!await enumerator.MoveNextAsync())
                             {
-                                arguments = JsonSerializer.Deserialize<Dictionary<string, object>>(argsStr);
+                                break;
                             }
-                            catch
+                            update = enumerator.Current;
+                        }
+                        catch (Exception ex) when (ex is not OperationCanceledException)
+                        {
+                            candidateException = ex;
+                            break;
+                        }
+
+                        if (!string.IsNullOrEmpty(update.Text))
+                        {
+                            hasEmittedOutput = true;
+                            yield return new SSEEvent
                             {
-                                // failed to parse arguments, keep as null
+                                Type = SSEEventType.Content,
+                                Data = update.Text
+                            };
+                        }
+
+                        // handle tool results
+                        if (update.RawRepresentation is OpenAI.Chat.StreamingChatCompletionUpdate chatCompletionUpdate &&
+                            chatCompletionUpdate.ToolCallUpdates.Count > 0)
+                        {
+                            foreach (var toolCall in chatCompletionUpdate.ToolCallUpdates)
+                            {
+                                var index = toolCall.Index;
+
+                                // if this is the start of a tool call, initialize tracking
+                                if (!string.IsNullOrEmpty(toolCall.FunctionName))
+                                {
+                                    var toolId = toolCall.ToolCallId ?? Guid.NewGuid().ToString();
+                                    openAiToolCalls[index] = (toolId, toolCall.FunctionName, new System.Text.StringBuilder());
+                                    hasEmittedOutput = true;
+
+                                    // send initial tool call event with empty arguments
+                                    yield return new SSEEvent
+                                    {
+                                        Type = SSEEventType.ToolCall,
+                                        Data = new ToolCallDto
+                                        {
+                                            Id = toolId,
+                                            Name = toolCall.FunctionName,
+                                            Arguments = null
+                                        }
+                                    };
+                                }
+
+                                var str = Encoding.UTF8.GetString(toolCall.FunctionArgumentsUpdate);
+                                // concatenate argument updates for this tool call
+                                if (!string.IsNullOrEmpty(str) && openAiToolCalls.ContainsKey(index))
+                                {
+                                    openAiToolCalls[index].Args.Append(str);
+                                }
                             }
                         }
 
-                        yield return new SSEEvent
+                        // handle tool call completions for OpenAI streaming format (based on finish reason)
+                        if (update.RawRepresentation is OpenAI.Chat.StreamingChatCompletionUpdate finishUpdate)
                         {
-                            Type = SSEEventType.ToolCall,
-                            Data = new ToolCallDto
+                            var finishReason = finishUpdate.FinishReason;
+                            if (finishReason == OpenAI.Chat.ChatFinishReason.ToolCalls)
                             {
-                                Id = id,
-                                Name = name,
-                                Arguments = arguments
+                                // send tool call events for all completed tool calls
+                                foreach (var kvp in openAiToolCalls)
+                                {
+                                    var (id, name, args) = kvp.Value;
+                                    var argsStr = args.ToString();
+                                    Dictionary<string, object>? arguments = null;
+
+                                    if (!string.IsNullOrEmpty(argsStr))
+                                    {
+                                        try
+                                        {
+                                            arguments = JsonSerializer.Deserialize<Dictionary<string, object>>(argsStr);
+                                        }
+                                        catch
+                                        {
+                                            // failed to parse arguments, keep as null
+                                        }
+                                    }
+
+                                    hasEmittedOutput = true;
+                                    yield return new SSEEvent
+                                    {
+                                        Type = SSEEventType.ToolCall,
+                                        Data = new ToolCallDto
+                                        {
+                                            Id = id,
+                                            Name = name,
+                                            Arguments = arguments
+                                        }
+                                    };
+                                }
+                                openAiToolCalls.Clear();
                             }
-                        };
+                        }
+                        else
+                        {
+                            // Handle tool calls for non-OpenAI providers (e.g., Gemini) via Microsoft.Extensions.AI FunctionCallContent
+                            foreach (var functionCall in update.Contents.OfType<FunctionCallContent>())
+                            {
+                                var toolId = string.IsNullOrEmpty(functionCall.CallId)
+                                    ? Guid.NewGuid().ToString()
+                                    : functionCall.CallId;
+                                Dictionary<string, object>? arguments = null;
+                                if (functionCall.Arguments != null)
+                                {
+                                    arguments = functionCall.Arguments.ToDictionary(
+                                        kvp => kvp.Key,
+                                        kvp => kvp.Value ?? string.Empty);
+                                }
+
+                                hasEmittedOutput = true;
+                                yield return new SSEEvent
+                                {
+                                    Type = SSEEventType.ToolCall,
+                                    Data = new ToolCallDto
+                                    {
+                                        Id = toolId,
+                                        Name = functionCall.Name,
+                                        Arguments = arguments
+                                    }
+                                };
+                            }
+                        }
+
+                        // Track token usage if available
+                        var usage = update.Contents.OfType<UsageContent>().FirstOrDefault()?.Details;
+                        if (usage != null)
+                        {
+                            inputTokens = (int)(usage.InputTokenCount ?? inputTokens);
+                            outputTokens = (int)(usage.OutputTokenCount ?? outputTokens);
+                        }
                     }
-                    openAiToolCalls.Clear();
+                }
+                finally
+                {
+                    await enumerator.DisposeAsync();
                 }
             }
 
-            // Track token usage if available
-            var usage = update.Contents.OfType<UsageContent>().FirstOrDefault()?.Details;
-            if (usage != null)
+            if (candidateException == null)
             {
-                inputTokens = (int)(usage.InputTokenCount ?? inputTokens);
-                outputTokens = (int)(usage.OutputTokenCount ?? outputTokens);
+                usedModel = modelConfig;
+                break;
             }
+
+            var hasMoreCandidates = candidateIndex < candidates.Count - 1;
+            if (!hasEmittedOutput && hasMoreCandidates)
+            {
+                _logger.LogWarning(
+                    candidateException,
+                    "Chat model {ModelId} ({Provider}) failed before emitting output; falling back to backup model {NextModelId}",
+                    modelConfig.ModelId,
+                    modelConfig.Provider,
+                    candidates[candidateIndex + 1].ModelId);
+                inputTokens = 0;
+                outputTokens = 0;
+                continue;
+            }
+
+            throw candidateException;
         }
 
         // send final done event with token usage
         await RecordTokenUsageAsync(
             inputTokens,
             outputTokens,
-            modelConfig.ModelId,
+            usedModel.ModelId,
             request.Context,
             cancellationToken);
 
@@ -685,26 +863,172 @@ public class ChatAssistantService : IChatAssistantService
     }
 
     /// <summary>
-    /// Gets the model configuration by ID.
+    /// Resolves an ordered, deduplicated list of candidate models (primary first, followed by backup models).
     /// </summary>
-    private async Task<ModelConfig?> GetModelConfigAsync(
-        string modelId,
+    public async Task<List<ModelConfig>> ResolveCandidateModelsAsync(
+        string requestedModelId,
         ChatAssistantConfigDto config,
         CancellationToken cancellationToken)
     {
-        if (string.IsNullOrEmpty(modelId))
+        var candidates = new List<ModelConfig>();
+        var seenIds = new HashSet<string>(StringComparer.Ordinal);
+        var seenModelKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        void AddCandidate(ModelConfig? candidate)
         {
-            // Use default model
-            modelId = config.DefaultModelId ?? string.Empty;
+            if (candidate == null || string.IsNullOrWhiteSpace(candidate.ModelId))
+            {
+                return;
+            }
+
+            if (!seenIds.Add(candidate.Id))
+            {
+                return;
+            }
+
+            var modelKey = $"{candidate.Provider}|{candidate.ModelId}|{candidate.Endpoint}";
+            if (!seenModelKeys.Add(modelKey))
+            {
+                return;
+            }
+
+            candidates.Add(candidate);
         }
 
-        if (!config.EnabledModelIds.Contains(modelId))
+        var activeDbModels = await _context.ModelConfigs
+            .Where(m => m.IsActive && !m.IsDeleted)
+            .OrderByDescending(m => m.IsDefault)
+            .ThenBy(m => m.CreatedAt)
+            .ToListAsync(cancellationToken);
+
+        var envFallbacks = GetEnvFallbackModelConfigs();
+
+        var primaryId = !string.IsNullOrWhiteSpace(requestedModelId)
+            ? requestedModelId
+            : config.DefaultModelId ?? string.Empty;
+
+        if (!string.IsNullOrWhiteSpace(primaryId) &&
+            (config.EnabledModelIds.Count == 0 || config.EnabledModelIds.Contains(primaryId)))
         {
-            return null;
+            var primaryDb = activeDbModels.FirstOrDefault(m => m.Id == primaryId);
+            AddCandidate(primaryDb ?? envFallbacks.FirstOrDefault(e => e.Id == primaryId));
         }
 
-        return await _context.ModelConfigs
-            .FirstOrDefaultAsync(m => m.Id == modelId && m.IsActive && !m.IsDeleted, cancellationToken);
+        // Other enabled DB models
+        foreach (var dbModel in activeDbModels.Where(m => config.EnabledModelIds.Contains(m.Id)))
+        {
+            AddCandidate(dbModel);
+        }
+
+        // Backup: any other active DB models
+        foreach (var dbModel in activeDbModels)
+        {
+            AddCandidate(dbModel);
+        }
+
+        // Final backup: environment-configured models
+        foreach (var envModel in envFallbacks)
+        {
+            AddCandidate(envModel);
+        }
+
+        return candidates;
+    }
+
+    /// <summary>
+    /// Builds fallback ModelConfigs from AiRequestOptions (Chat env vars) and WikiGeneratorOptions.
+    /// </summary>
+    internal List<ModelConfig> GetEnvFallbackModelConfigs()
+    {
+        var results = new List<ModelConfig>();
+
+        // 1. Check AiRequestOptions (CHAT_REQUEST_TYPE, CHAT_API_KEY, ENDPOINT)
+        var chatRequestType = _aiOptions.RequestType
+            ?? AgentFactory.TryParseRequestType(Environment.GetEnvironmentVariable("CHAT_REQUEST_TYPE"));
+        var chatApiKey = !string.IsNullOrWhiteSpace(_aiOptions.ApiKey)
+            ? _aiOptions.ApiKey.Trim()
+            : Environment.GetEnvironmentVariable("CHAT_API_KEY")?.Trim();
+        var chatEndpoint = !string.IsNullOrWhiteSpace(_aiOptions.Endpoint)
+            ? _aiOptions.Endpoint.Trim()
+            : Environment.GetEnvironmentVariable("ENDPOINT")?.Trim();
+
+        if (chatRequestType.HasValue &&
+            (chatRequestType.Value == AiRequestType.LMStudio || !string.IsNullOrWhiteSpace(chatApiKey)))
+        {
+            var chatModelName = AgentFactory.ResolveModel(
+                Environment.GetEnvironmentVariable("CHAT_MODEL"),
+                chatRequestType.Value);
+
+            if (!string.IsNullOrWhiteSpace(chatModelName))
+            {
+                results.Add(new ModelConfig
+                {
+                    Id = EnvDefaultModelId,
+                    Name = chatModelName,
+                    Provider = chatRequestType.Value.ToString(),
+                    ModelId = chatModelName,
+                    ApiKey = chatRequestType.Value == AiRequestType.LMStudio && string.IsNullOrWhiteSpace(chatApiKey)
+                        ? AgentFactory.DefaultLmStudioApiKey
+                        : chatApiKey,
+                    Endpoint = chatRequestType.Value == AiRequestType.LMStudio
+                        ? AgentFactory.NormalizeLmStudioEndpoint(chatEndpoint)
+                        : chatEndpoint,
+                    Description = $"Environment default ({chatRequestType.Value})",
+                    IsDefault = true,
+                    IsActive = true
+                });
+            }
+        }
+
+        // 2. Check WikiGeneratorOptions (WIKI_CONTENT_* / WIKI_CATALOG_*)
+        var wikiModelName = !string.IsNullOrWhiteSpace(_wikiOptions.ContentModel)
+            ? _wikiOptions.ContentModel.Trim()
+            : _wikiOptions.CatalogModel?.Trim();
+
+        var contentOptions = _wikiOptions.GetContentRequestOptions();
+        var wikiRequestType = contentOptions.RequestType ?? _wikiOptions.CatalogRequestType;
+        var wikiApiKey = !string.IsNullOrWhiteSpace(contentOptions.ApiKey)
+            ? contentOptions.ApiKey.Trim()
+            : _wikiOptions.CatalogApiKey?.Trim();
+        var wikiEndpoint = !string.IsNullOrWhiteSpace(contentOptions.Endpoint)
+            ? contentOptions.Endpoint.Trim()
+            : _wikiOptions.CatalogEndpoint?.Trim();
+
+        // Only treat WikiGeneratorOptions as configured if a RequestType or ApiKey is explicitly set
+        if (!string.IsNullOrWhiteSpace(wikiModelName) &&
+            (wikiRequestType.HasValue || !string.IsNullOrWhiteSpace(wikiApiKey)))
+        {
+            var effectiveType = wikiRequestType ?? AiRequestType.Gemini;
+            if (effectiveType == AiRequestType.LMStudio || !string.IsNullOrWhiteSpace(wikiApiKey))
+            {
+                results.Add(new ModelConfig
+                {
+                    Id = results.Count == 0 ? EnvDefaultModelId : EnvWikiFallbackModelId,
+                    Name = wikiModelName,
+                    Provider = effectiveType.ToString(),
+                    ModelId = wikiModelName,
+                    ApiKey = effectiveType == AiRequestType.LMStudio && string.IsNullOrWhiteSpace(wikiApiKey)
+                        ? AgentFactory.DefaultLmStudioApiKey
+                        : wikiApiKey,
+                    Endpoint = effectiveType == AiRequestType.LMStudio
+                        ? AgentFactory.NormalizeLmStudioEndpoint(wikiEndpoint)
+                        : wikiEndpoint,
+                    Description = $"Wiki environment default ({effectiveType})",
+                    IsDefault = results.Count == 0,
+                    IsActive = true
+                });
+            }
+        }
+
+        return results;
+    }
+
+    /// <summary>
+    /// Builds a fallback ModelConfig from AiRequestOptions or WikiGeneratorOptions when no DB ModelConfig is configured.
+    /// </summary>
+    private ModelConfig? TryBuildEnvFallbackModelConfig()
+    {
+        return GetEnvFallbackModelConfigs().FirstOrDefault();
     }
 
     /// <summary>
@@ -1010,16 +1334,63 @@ public class ChatAssistantService : IChatAssistantService
     /// <summary>
     /// Parses the provider string to AiRequestType.
     /// </summary>
-    private static AiRequestType ParseRequestType(string provider)
+    public static AiRequestType ParseRequestType(string provider)
     {
-        return provider.ToLowerInvariant() switch
+        return AgentFactory.TryParseRequestType(provider) ?? AiRequestType.OpenAI;
+    }
+
+    /// <summary>
+    /// Resolves the local filesystem directory for a repository (supporting local path mounts and cloned Git repos).
+    /// </summary>
+    public async Task<(string? DirectoryPath, bool IsLocalDirectory)> ResolveRepositoryDirectoryAsync(
+        string owner,
+        string repo,
+        CancellationToken cancellationToken = default)
+    {
+        if (!string.IsNullOrWhiteSpace(owner) && !string.IsNullOrWhiteSpace(repo))
         {
-            "openai" => AiRequestType.OpenAI,
-            "openairesponses" => AiRequestType.OpenAIResponses,
-            "anthropic" => AiRequestType.Anthropic,
-            "azureopenai" => AiRequestType.AzureOpenAI,
-            _ => AiRequestType.OpenAI
-        };
+            var repository = await _context.Repositories
+                .AsNoTracking()
+                .FirstOrDefaultAsync(
+                    r => !r.IsDeleted && r.OrgName == owner && r.RepoName == repo,
+                    cancellationToken);
+
+            if (repository == null)
+            {
+                var ownerLower = owner.ToLowerInvariant();
+                var repoLower = repo.ToLowerInvariant();
+                repository = await _context.Repositories
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(
+                        r => !r.IsDeleted &&
+                             r.OrgName.ToLower() == ownerLower &&
+                             r.RepoName.ToLower() == repoLower,
+                        cancellationToken);
+            }
+
+            if (repository != null)
+            {
+                // 1. Local directory repository (e.g., /big-AGI or file:///path/to/repo)
+                var localPath = ExtractLocalDirectoryPath(repository.GitUrl);
+                if (localPath != null && Directory.Exists(localPath))
+                {
+                    return (Path.GetFullPath(localPath), true);
+                }
+
+                // 2. Standard cloned working directory on disk
+                var clonedPath = GetRepositoryPath(repository.OrgName, repository.RepoName);
+                if (Directory.Exists(clonedPath))
+                {
+                    return (Path.GetFullPath(clonedPath), false);
+                }
+            }
+        }
+
+        // Fallback: check cloned directory directly by owner/repo parameters
+        var fallbackPath = GetRepositoryPath(owner, repo);
+        return Directory.Exists(fallbackPath)
+            ? (Path.GetFullPath(fallbackPath), false)
+            : (null, false);
     }
 
     /// <summary>
@@ -1028,7 +1399,42 @@ public class ChatAssistantService : IChatAssistantService
     /// </summary>
     private string GetRepositoryPath(string owner, string repo)
     {
-        return Path.Combine(_repoOptions.RepositoriesDirectory, owner, repo, "tree");
+        var safeOrg = SanitizePathComponent(owner);
+        var safeRepo = SanitizePathComponent(repo);
+        return Path.Combine(_repoOptions.RepositoriesDirectory, safeOrg, safeRepo, "tree");
+    }
+
+    private static string SanitizePathComponent(string component)
+    {
+        var sanitized = (component ?? string.Empty)
+            .Replace('/', '_')
+            .Replace('\\', '_')
+            .Replace("..", "_")
+            .Trim();
+        return string.IsNullOrWhiteSpace(sanitized) ? "_" : sanitized;
+    }
+
+    public static string? ExtractLocalDirectoryPath(string? gitUrl)
+    {
+        if (string.IsNullOrWhiteSpace(gitUrl))
+        {
+            return null;
+        }
+
+        var path = gitUrl.Trim();
+        if (path.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
+        {
+            if (Uri.TryCreate(path, UriKind.Absolute, out var uri) && uri.IsFile)
+            {
+                path = uri.LocalPath;
+            }
+            else
+            {
+                path = path["file://".Length..];
+            }
+        }
+
+        return Path.IsPathRooted(path) ? path : null;
     }
 
     /// <summary>

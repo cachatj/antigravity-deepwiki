@@ -162,10 +162,11 @@ public static class ChatAssistantEndpoints
             : DeepResearchHelper.StandardMode;
         request.ResearchIteration = DeepResearchHelper.NormalizeIteration(request.ResearchIteration);
 
-        // Set SSE response headers
+        // Set SSE response headers and start response immediately so clients don't time out during tool calls
         httpContext.Response.ContentType = "text/event-stream";
         httpContext.Response.Headers.CacheControl = "no-cache";
         httpContext.Response.Headers.Connection = "keep-alive";
+        await httpContext.Response.StartAsync(cancellationToken);
 
         try
         {

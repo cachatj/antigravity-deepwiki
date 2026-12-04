@@ -63,6 +63,15 @@ const DEFAULT_WIDTH = 420
 const STORAGE_KEY = "chat-panel-width"
 
 /**
+ * Pending question submitted from an external trigger (e.g., BottomAskBar)
+ */
+export interface PendingChatSubmission {
+  id: number
+  text: string
+  mode: ChatMode
+}
+
+/**
  * Chat panel props
  */
 export interface ChatPanelProps {
@@ -74,6 +83,12 @@ export interface ChatPanelProps {
   context: DocContext
   /** App ID (embed mode) */
   appId?: string
+  /** Pending prompt to auto-send once the panel is open and models are loaded */
+  pendingSubmission?: PendingChatSubmission | null
+  /** Callback invoked once a pending submission has been dispatched */
+  onPendingSubmissionHandled?: () => void
+  /** Callback reporting the current non-tool message count */
+  onMessageCountChange?: (count: number) => void
 }
 
 /**
@@ -99,6 +114,9 @@ export function ChatPanel({
   onClose,
   context,
   appId,
+  pendingSubmission,
+  onPendingSubmissionHandled,
+  onMessageCountChange,
 }: ChatPanelProps) {
   const locale = useLocale()
   const t = useTranslations("chat")
@@ -148,10 +166,22 @@ export function ChatPanel({
   const messagesRef = React.useRef<ChatMessage[]>(messages)
   const autoContinueRef = React.useRef(autoContinueResearch)
   const autoContinueTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null)
+  const lastHandledSubmissionIdRef = React.useRef<number | null>(null)
+  const repoKeyRef = React.useRef<string>(`${context.owner}/${context.repo}`)
 
   React.useEffect(() => {
     messagesRef.current = messages
-  }, [messages])
+    onMessageCountChange?.(messages.filter(m => m.role !== "tool").length)
+  }, [messages, onMessageCountChange])
+
+  // Reset conversation history if navigating to a different repository
+  React.useEffect(() => {
+    const nextRepoKey = `${context.owner}/${context.repo}`
+    if (repoKeyRef.current !== nextRepoKey) {
+      repoKeyRef.current = nextRepoKey
+      clearHistory()
+    }
+  }, [context.owner, context.repo, clearHistory])
 
   React.useEffect(() => {
     autoContinueRef.current = autoContinueResearch
@@ -852,6 +882,25 @@ export function ChatPanel({
       clearComposer: true,
     })
   }
+
+  // Dispatch pending prompt submitted from BottomAskBar once open and model is ready
+  React.useEffect(() => {
+    if (!isOpen || !pendingSubmission || !isEnabled || !selectedModelId || isLoading) {
+      return
+    }
+    if (lastHandledSubmissionIdRef.current === pendingSubmission.id) {
+      return
+    }
+    lastHandledSubmissionIdRef.current = pendingSubmission.id
+    setIsDeepResearch(pendingSubmission.mode === "deep_research")
+    onPendingSubmissionHandled?.()
+    void executeChatTurn({
+      userContent: pendingSubmission.text,
+      mode: pendingSubmission.mode,
+      researchIteration: 1,
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, pendingSubmission, isEnabled, selectedModelId, isLoading])
 
   // Manually continue to the next deep research iteration
   const handleContinueResearch = async (stage: ResearchStageInfo) => {

@@ -7,7 +7,10 @@
     "noModels": "No available models. Please contact the administrator to configure models",
     "thinking": "Thinking...",
     "selectModel": "Please select a model first",
-    "loadConfigFailed": "Failed to load configuration. Please refresh and try again"
+    "loadConfigFailed": "Failed to load configuration. Please refresh and try again",
+    "disabledPrompt": "Chat assistant is disabled.",
+    "configureLink": "Configure",
+    "dismiss": "Dismiss"
   },
   "panel": {
     "clearHistory": "Clear History",
@@ -67,6 +70,17 @@
     "icon": "📎",
     "label": "Quoted from:",
     "remove": "Remove quote"
+  },
+  "askBar": {
+    "placeholder": "Ask about {repo}",
+    "deepResearchPlaceholder": "Deep research on {repo}...",
+    "modeSelector": "Select chat mode",
+    "modeAsk": "Ask",
+    "modeAskDescription": "Quick grounded answer from docs and code",
+    "modeDeepResearch": "Deep Research",
+    "modeDeepResearchDescription": "Multi-round investigation across the codebase",
+    "openHistory": "Open conversation",
+    "openHistoryCount": "{count} messages"
   },
   "deepResearch": {
     "toggle": "Deep Research",

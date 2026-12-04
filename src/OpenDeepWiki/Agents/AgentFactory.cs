@@ -50,9 +50,13 @@ namespace OpenDeepWiki.Agents
     public class AgentFactory(IOptions<AiRequestOptions> options)
     {
         public const string DefaultOpenAiEndpoint = "https://api.openai.com/v1";
+        public const string DefaultOpenAiModel = "gpt-4o";
+        public const string DefaultAnthropicEndpoint = "https://api.anthropic.com/v1";
+        public const string DefaultAnthropicModel = "claude-sonnet-4-20250514";
         public const string DefaultLmStudioEndpoint = "http://127.0.0.1:1234/v1";
         public const string DefaultLmStudioModel = "google/gemma-4-e4b";
         public const string DefaultLmStudioApiKey = "lm-studio";
+        public const string DefaultGeminiEndpoint = "https://generativelanguage.googleapis.com/v1beta";
         public const string DefaultGeminiModel = "gemini-4-neon";
 
         private readonly AiRequestOptions? _options = options?.Value;
@@ -103,6 +107,8 @@ namespace OpenDeepWiki.Agents
             {
                 AiRequestType.LMStudio => DefaultLmStudioModel,
                 AiRequestType.Gemini => DefaultGeminiModel,
+                AiRequestType.Anthropic => DefaultAnthropicModel,
+                AiRequestType.OpenAI or AiRequestType.OpenAIResponses => DefaultOpenAiModel,
                 _ => model ?? string.Empty
             };
         }

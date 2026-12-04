@@ -114,15 +114,25 @@ public class AdminChatAssistantService : IAdminChatAssistantService
 
         if (config == null)
         {
+            var activeModelIds = await _context.ModelConfigs
+                .Where(m => m.IsActive && !m.IsDeleted)
+                .OrderByDescending(m => m.IsDefault)
+                .ThenBy(m => m.CreatedAt)
+                .Select(m => m.Id)
+                .ToListAsync();
+
             config = new ChatAssistantConfig
             {
                 Id = Guid.NewGuid(),
-                IsEnabled = false,
+                IsEnabled = activeModelIds.Count > 0,
+                EnabledModelIds = activeModelIds.Count > 0 ? SerializeJsonArray(activeModelIds) : null,
+                DefaultModelId = activeModelIds.FirstOrDefault(),
                 CreatedAt = DateTime.UtcNow
             };
             _context.ChatAssistantConfigs.Add(config);
             await _context.SaveChangesAsync();
-            _logger.LogInformation("Created new chat assistant configuration");
+            _logger.LogInformation("Created new chat assistant configuration (IsEnabled={IsEnabled}, Models={Count})",
+                config.IsEnabled, activeModelIds.Count);
         }
 
         return config;

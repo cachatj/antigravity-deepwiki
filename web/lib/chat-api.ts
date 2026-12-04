@@ -32,7 +32,7 @@ export const MAX_RESEARCH_ITERATIONS = 5
 const API_BASE_URL = getApiProxyUrl()
 
 /** Default request timeout (milliseconds) */
-const DEFAULT_TIMEOUT_MS = 30000
+const DEFAULT_TIMEOUT_MS = 120000
 
 /** Default retry count */
 const DEFAULT_MAX_RETRIES = 2

@@ -169,6 +169,7 @@ public class ModelConfigDto
 /// </summary>
 public class ModelConnectionTestRequest
 {
+    public string? ModelConfigId { get; set; }
     public string? Provider { get; set; }
     public string? Endpoint { get; set; }
     public string? ApiKey { get; set; }

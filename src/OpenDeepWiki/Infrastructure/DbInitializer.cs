@@ -39,6 +39,9 @@ public static class DbInitializer
 
         // Initialize default MCP providers
         await InitializeMcpProvidersAsync(context);
+
+        // Initialize default model and chat assistant configs from environment if none exist
+        await InitializeChatAndModelDefaultsAsync(configuration, context);
     }
 
     private static async Task InitializeAdminUserAsync(IContext context)
@@ -216,5 +219,117 @@ public static class DbInitializer
         }
 
         await context.SaveChangesAsync();
+    }
+
+    private static async Task InitializeChatAndModelDefaultsAsync(IConfiguration configuration, IContext context)
+    {
+        var hasModels = await context.ModelConfigs.AnyAsync(m => !m.IsDeleted);
+        if (!hasModels)
+        {
+            var seededModels = new List<ModelConfig>();
+
+            string? GetSetting(string key)
+            {
+                var env = Environment.GetEnvironmentVariable(key);
+                return !string.IsNullOrWhiteSpace(env) ? env.Trim() : configuration[key]?.Trim();
+            }
+
+            // 1. Seed from CHAT_* env vars if configured
+            var chatRequestType = OpenDeepWiki.Agents.AgentFactory.TryParseRequestType(GetSetting("CHAT_REQUEST_TYPE"));
+            var chatApiKey = GetSetting("CHAT_API_KEY");
+            var chatEndpoint = GetSetting("ENDPOINT");
+            if (chatRequestType.HasValue &&
+                (chatRequestType.Value == OpenDeepWiki.Agents.AiRequestType.LMStudio || !string.IsNullOrWhiteSpace(chatApiKey)))
+            {
+                var chatModel = OpenDeepWiki.Agents.AgentFactory.ResolveModel(GetSetting("CHAT_MODEL"), chatRequestType.Value);
+                if (!string.IsNullOrWhiteSpace(chatModel))
+                {
+                    seededModels.Add(new ModelConfig
+                    {
+                        Id = Guid.NewGuid().ToString(),
+                        Name = $"{chatModel} ({chatRequestType.Value})",
+                        Provider = chatRequestType.Value.ToString(),
+                        ModelId = chatModel,
+                        Endpoint = chatRequestType.Value == OpenDeepWiki.Agents.AiRequestType.LMStudio
+                            ? OpenDeepWiki.Agents.AgentFactory.NormalizeLmStudioEndpoint(chatEndpoint)
+                            : chatEndpoint,
+                        ApiKey = chatRequestType.Value == OpenDeepWiki.Agents.AiRequestType.LMStudio && string.IsNullOrWhiteSpace(chatApiKey)
+                            ? OpenDeepWiki.Agents.AgentFactory.DefaultLmStudioApiKey
+                            : chatApiKey,
+                        IsDefault = true,
+                        IsActive = true,
+                        Description = "Seeded from CHAT_* environment configuration",
+                        CreatedAt = DateTime.UtcNow
+                    });
+                }
+            }
+
+            // 2. Seed from WIKI_CONTENT_* / WIKI_CATALOG_* if configured and distinct
+            var wikiRequestType = OpenDeepWiki.Agents.AgentFactory.TryParseRequestType(
+                GetSetting("WIKI_CONTENT_REQUEST_TYPE") ?? GetSetting("WIKI_CATALOG_REQUEST_TYPE"));
+            var wikiApiKey = GetSetting("WIKI_CONTENT_API_KEY") ?? GetSetting("WIKI_CATALOG_API_KEY");
+            var wikiEndpoint = GetSetting("WIKI_CONTENT_ENDPOINT") ?? GetSetting("WIKI_CATALOG_ENDPOINT");
+            var wikiModel = GetSetting("WIKI_CONTENT_MODEL") ?? GetSetting("WIKI_CATALOG_MODEL");
+
+            if (wikiRequestType.HasValue &&
+                (wikiRequestType.Value == OpenDeepWiki.Agents.AiRequestType.LMStudio || !string.IsNullOrWhiteSpace(wikiApiKey)))
+            {
+                var resolvedWikiModel = OpenDeepWiki.Agents.AgentFactory.ResolveModel(wikiModel, wikiRequestType.Value);
+                var duplicate = seededModels.Any(m =>
+                    string.Equals(m.Provider, wikiRequestType.Value.ToString(), StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(m.ModelId, resolvedWikiModel, StringComparison.OrdinalIgnoreCase));
+
+                if (!duplicate && !string.IsNullOrWhiteSpace(resolvedWikiModel))
+                {
+                    seededModels.Add(new ModelConfig
+                    {
+                        Id = Guid.NewGuid().ToString(),
+                        Name = $"{resolvedWikiModel} ({wikiRequestType.Value})",
+                        Provider = wikiRequestType.Value.ToString(),
+                        ModelId = resolvedWikiModel,
+                        Endpoint = wikiRequestType.Value == OpenDeepWiki.Agents.AiRequestType.LMStudio
+                            ? OpenDeepWiki.Agents.AgentFactory.NormalizeLmStudioEndpoint(wikiEndpoint)
+                            : wikiEndpoint,
+                        ApiKey = wikiRequestType.Value == OpenDeepWiki.Agents.AiRequestType.LMStudio && string.IsNullOrWhiteSpace(wikiApiKey)
+                            ? OpenDeepWiki.Agents.AgentFactory.DefaultLmStudioApiKey
+                            : wikiApiKey,
+                        IsDefault = seededModels.Count == 0,
+                        IsActive = true,
+                        Description = "Seeded from WIKI_* environment configuration",
+                        CreatedAt = DateTime.UtcNow
+                    });
+                }
+            }
+
+            if (seededModels.Count > 0)
+            {
+                context.ModelConfigs.AddRange(seededModels);
+                await context.SaveChangesAsync();
+            }
+        }
+
+        var hasChatConfig = await context.ChatAssistantConfigs.AnyAsync(c => !c.IsDeleted);
+        if (!hasChatConfig)
+        {
+            var activeModelIds = await context.ModelConfigs
+                .Where(m => m.IsActive && !m.IsDeleted)
+                .OrderByDescending(m => m.IsDefault)
+                .ThenBy(m => m.CreatedAt)
+                .Select(m => m.Id)
+                .ToListAsync();
+
+            if (activeModelIds.Count > 0)
+            {
+                context.ChatAssistantConfigs.Add(new ChatAssistantConfig
+                {
+                    Id = Guid.NewGuid(),
+                    IsEnabled = true,
+                    EnabledModelIds = System.Text.Json.JsonSerializer.Serialize(activeModelIds),
+                    DefaultModelId = activeModelIds[0],
+                    CreatedAt = DateTime.UtcNow
+                });
+                await context.SaveChangesAsync();
+            }
+        }
     }
 }

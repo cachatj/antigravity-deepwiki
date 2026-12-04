@@ -80,17 +80,24 @@ export default function AdminModelsPage() {
 
   const providers = [
     { value: "OpenAI", label: "OpenAI" },
+    { value: "OpenAIResponses", label: "OpenAI Responses" },
     { value: "Anthropic", label: "Anthropic" },
     { value: "AzureOpenAI", label: "Azure OpenAI" },
-    { value: "Google", label: "Google" },
+    { value: "Gemini", label: "Google Gemini" },
     { value: "LMStudio", label: t('admin.models.providerLmStudio') },
     { value: "Custom", label: t('admin.models.custom') },
   ];
 
   const isLmStudio = formData.provider === "LMStudio";
 
+  const normalizeProvider = (provider: string) => {
+    if (provider.toLowerCase() === "google") return "Gemini";
+    return provider;
+  };
+
   const getProviderLabel = (provider: string) => {
-    const match = providers.find((p) => p.value.toLowerCase() === provider.toLowerCase());
+    const normalized = normalizeProvider(provider);
+    const match = providers.find((p) => p.value.toLowerCase() === normalized.toLowerCase());
     return match ? match.label : provider;
   };
 
@@ -132,7 +139,7 @@ export default function AdminModelsPage() {
     setConnectionResult(null);
     setFormData({
       name: config.name,
-      provider: config.provider,
+      provider: normalizeProvider(config.provider),
       modelId: config.modelId,
       endpoint: config.endpoint || "",
       apiKey: config.apiKey || "",
@@ -174,6 +181,7 @@ export default function AdminModelsPage() {
         provider: formData.provider,
         endpoint: formData.endpoint.trim() || undefined,
         apiKey: formData.apiKey.trim() || undefined,
+        modelConfigId: editingConfig?.id,
       });
       setConnectionResult(result);
       if (result.connected) {
@@ -463,70 +471,68 @@ export default function AdminModelsPage() {
                   {t('admin.models.lmStudioEndpointHelper')}
                 </p>
               )}
-              {(isLmStudio || formData.provider === "OpenAI" || formData.provider === "Custom") && (
-                <div className="pt-1 space-y-2">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={handleTestConnection}
-                    disabled={testingConnection}
-                  >
-                    {testingConnection ? (
-                      <Loader2 className="mr-2 h-3.5 w-3.5 animate-spin" />
-                    ) : (
-                      <Plug className="mr-2 h-3.5 w-3.5" />
-                    )}
-                    {testingConnection ? t('admin.models.testingConnection') : t('admin.models.testConnection')}
-                  </Button>
-
-                  {connectionResult && (
-                    <div
-                      className={`rounded-md border p-3 text-xs space-y-2 ${
-                        connectionResult.connected
-                          ? "border-green-500/40 bg-green-500/10 text-green-700 dark:text-green-300"
-                          : "border-red-500/40 bg-red-500/10 text-red-700 dark:text-red-300"
-                      }`}
-                    >
-                      <div className="flex items-center gap-1.5 font-medium">
-                        {connectionResult.connected ? (
-                          <CheckCircle className="h-3.5 w-3.5 shrink-0" />
-                        ) : (
-                          <XCircle className="h-3.5 w-3.5 shrink-0" />
-                        )}
-                        <span>{connectionResult.message}</span>
-                      </div>
-
-                      {connectionResult.connected && connectionResult.models.length > 0 && (
-                        <div className="space-y-1.5 pt-1">
-                          <p className="text-[11px] font-medium text-foreground">
-                            {t('admin.models.availableModels')}
-                          </p>
-                          <div className="flex max-h-32 flex-wrap gap-1.5 overflow-y-auto">
-                            {connectionResult.models.map((modelId) => {
-                              const selected = formData.modelId === modelId;
-                              return (
-                                <button
-                                  key={modelId}
-                                  type="button"
-                                  onClick={() => setFormData((prev) => ({ ...prev, modelId }))}
-                                  className={`rounded border px-2 py-0.5 font-mono text-[11px] transition ${
-                                    selected
-                                      ? "border-primary bg-primary text-primary-foreground"
-                                      : "border-border bg-background text-foreground hover:border-primary"
-                                  }`}
-                                >
-                                  {modelId}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      )}
-                    </div>
+              <div className="pt-1 space-y-2">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={handleTestConnection}
+                  disabled={testingConnection}
+                >
+                  {testingConnection ? (
+                    <Loader2 className="mr-2 h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Plug className="mr-2 h-3.5 w-3.5" />
                   )}
-                </div>
-              )}
+                  {testingConnection ? t('admin.models.testingConnection') : t('admin.models.testConnection')}
+                </Button>
+
+                {connectionResult && (
+                  <div
+                    className={`rounded-md border p-3 text-xs space-y-2 ${
+                      connectionResult.connected
+                        ? "border-green-500/40 bg-green-500/10 text-green-700 dark:text-green-300"
+                        : "border-red-500/40 bg-red-500/10 text-red-700 dark:text-red-300"
+                    }`}
+                  >
+                    <div className="flex items-center gap-1.5 font-medium">
+                      {connectionResult.connected ? (
+                        <CheckCircle className="h-3.5 w-3.5 shrink-0" />
+                      ) : (
+                        <XCircle className="h-3.5 w-3.5 shrink-0" />
+                      )}
+                      <span>{connectionResult.message}</span>
+                    </div>
+
+                    {connectionResult.connected && connectionResult.models.length > 0 && (
+                      <div className="space-y-1.5 pt-1">
+                        <p className="text-[11px] font-medium text-foreground">
+                          {t('admin.models.availableModels')}
+                        </p>
+                        <div className="flex max-h-32 flex-wrap gap-1.5 overflow-y-auto">
+                          {connectionResult.models.map((modelId) => {
+                            const selected = formData.modelId === modelId;
+                            return (
+                              <button
+                                key={modelId}
+                                type="button"
+                                onClick={() => setFormData((prev) => ({ ...prev, modelId }))}
+                                className={`rounded border px-2 py-0.5 font-mono text-[11px] transition ${
+                                  selected
+                                    ? "border-primary bg-primary text-primary-foreground"
+                                    : "border-border bg-background text-foreground hover:border-primary"
+                                }`}
+                              >
+                                {modelId}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
             <div>
               <label className="text-sm font-medium">{t('admin.models.apiKey')}</label>

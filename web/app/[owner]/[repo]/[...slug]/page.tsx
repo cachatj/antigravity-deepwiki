@@ -62,7 +62,7 @@ export default async function RepoDocPage({ params, searchParams }: RepoDocPageP
 
   return (
     <DocsPage toc={toc}>
-      <DocsBody>
+      <DocsBody className="pb-36">
         <MarkdownRenderer content={doc.content} />
         <SourceFiles 
           files={doc.sourceFiles || []} 

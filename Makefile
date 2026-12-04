@@ -16,7 +16,7 @@ build-backend:
 # Build frontend project
 build-frontend:
 	@echo "Building frontend..."
-	cd web && npm install && npm run build
+	cd web && npm ci && npm run build
 
 # Build all Docker images for ARM64
 build-arm:

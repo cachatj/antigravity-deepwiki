@@ -1,8 +1,11 @@
+export { BottomAskBar } from "./bottom-ask-bar"
+export type { BottomAskBarProps } from "./bottom-ask-bar"
+
 export { FloatingBall } from "./floating-ball"
 export type { FloatingBallProps } from "./floating-ball"
 
 export { ChatPanel } from "./chat-panel"
-export type { ChatPanelProps } from "./chat-panel"
+export type { ChatPanelProps, PendingChatSubmission } from "./chat-panel"
 
 export { ModelSelector } from "./model-selector"
 export type { ModelSelectorProps } from "./model-selector"
