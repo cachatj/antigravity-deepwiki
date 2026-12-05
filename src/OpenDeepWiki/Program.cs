@@ -124,6 +124,18 @@ try
 
     // Add HttpClient
     builder.Services.AddHttpClient();
+    builder.Services.AddHttpClient(AgentFactory.AiHttpClientName, client =>
+        {
+            // Per-request timeout is enforced by OpenAIClientOptions.NetworkTimeout; leave HttpClient unbounded for streaming.
+            client.Timeout = Timeout.InfiniteTimeSpan;
+        })
+        .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+        {
+            PooledConnectionLifetime = TimeSpan.FromMinutes(10),
+            PooledConnectionIdleTimeout = TimeSpan.FromMinutes(2)
+        })
+        .AddHttpMessageHandler(sp =>
+            LoggingHttpHandler.CreateForFactory(sp.GetService<ILogger<LoggingHttpHandler>>()));
 
     // Register Git platform services
     builder.Services.AddScoped<IGitPlatformService, GitPlatformService>();
@@ -276,6 +288,9 @@ try
 
     // Register processing log service (Singleton because it uses IServiceScopeFactory internally)
     builder.Services.AddSingleton<IProcessingLogService, ProcessingLogService>();
+
+    // Register wake-up signal so RepositoryProcessingWorker starts immediately on submit/regenerate
+    builder.Services.AddSingleton<RepositoryProcessingSignal>();
 
     // Register admin services
     builder.Services.AddScoped<IAdminStatisticsService, AdminStatisticsService>();

@@ -9,7 +9,11 @@ namespace OpenDeepWiki.Services.Repositories;
 
 [MiniApi(Route = "/api/v1/repositories")]
 [Tags("Repositories")]
-public class RepositoryService(IContext context, IGitPlatformService gitPlatformService, IUserContext userContext)
+public class RepositoryService(
+    IContext context,
+    IGitPlatformService gitPlatformService,
+    IUserContext userContext,
+    RepositoryProcessingSignal? processingSignal = null)
 {
     [HttpPost("/submit")]
     public async Task<Repository> SubmitAsync([FromBody] RepositorySubmitRequest request)
@@ -178,6 +182,7 @@ public class RepositoryService(IContext context, IGitPlatformService gitPlatform
         context.BranchLanguages.Add(language);
 
         await context.SaveChangesAsync();
+        processingSignal?.Notify();
         return repository;
     }
 
@@ -492,9 +497,10 @@ public class RepositoryService(IContext context, IGitPlatformService gitPlatform
             context.RepositoryProcessingLogs.RemoveRange(oldLogs);
         }
 
-        // Reset status to Pending, the Worker will automatically pick it up
+        // Reset status to Pending, wake the Worker immediately
         repository.Status = RepositoryStatus.Pending;
         await context.SaveChangesAsync();
+        processingSignal?.Notify();
 
         return new RegenerateResponse
         {

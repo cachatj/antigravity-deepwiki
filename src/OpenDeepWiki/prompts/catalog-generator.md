@@ -149,6 +149,7 @@ Grep("if __name__|argparse|click\\.command|typer|FastAPI|Flask", "**/*.py")
 
 Before calling `WriteCatalog`, verify:
 
+* [ ] Every leaf page includes a `sources` array of the 2–12 most relevant repository-relative file paths (so page generation can preload them directly).
 * [ ] Every leaf page maps to real code/configs and answers a practical question.
 * [ ] **Mode A:** Pipeline steps are in execution order, use the `pipeline-steps.NN-short-name` path prefix, and include `(dag: <dag_id>)` in the title.
 * [ ] **Mode A:** Optional sections (`run-configuration`, `shared-utilities`, `operations`) are omitted if not applicable.
@@ -168,11 +169,14 @@ Before calling `WriteCatalog`, verify:
       "title": "Title in the runtime target language",
       "path": "lowercase-hyphen-path",
       "order": 0,
+      "sources": ["dags/example_dag.py", "sql/01_step.sql", "config/run.config"],
       "children": []
     }
   ]
 }
 ```
+
+**`sources` rule:** On every leaf page (`"children": []`), list the exact repository-relative paths of the key files that document that page (DAGs, SQLs, configs, entry points, core modules). Omit `sources` on parent navigation folders.
 
 **Path rules:** lowercase, hyphens, no spaces. Child paths use dot notation
 (e.g., `pipeline-steps.01-raw-ingestion`).
@@ -185,6 +189,7 @@ Before calling `WriteCatalog`, verify:
 | --- | --- | --- |
 | `ListFiles(glob, maxResults)` | `ListFiles("**/dags/**/*.py", 100)` | Use targeted globs; repeat if truncated |
 | `ReadFile(path)` | `ReadFile("dags/main_dag.py")` | Read entry points, DAGs, and configs first |
+| `ReadFiles(paths)` | `ReadFiles(["dags/a.py", "config/run.config"])` | Batch-read several files in one tool call |
 | `Grep(pattern, glob)` | `Grep("DAG\\(|@dag|dag_id", "**/*.py")` | Trace DAGs, SQL refs, and config keys |
 | `WriteCatalog(json)` | Final output | Must be called at the end |
 

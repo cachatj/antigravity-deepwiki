@@ -8,19 +8,39 @@ namespace OpenDeepWiki.Agents;
 /// Custom HTTP message handler for intercepting and logging request/response status.
 /// Supports automatic retry for 502/429 errors.
 /// </summary>
-public class LoggingHttpHandler(
-    HttpMessageHandler innerHandler,
-    ILogger<LoggingHttpHandler>? logger = null) : DelegatingHandler(innerHandler)
+public class LoggingHttpHandler : DelegatingHandler
 {
-    private const int MaxRetryAttempts = 3;
+    // Retries are handled at the agent/orchestration layer (WikiGenerator) so we don't multiply retry counts.
+    private const int MaxRetryAttempts = 1;
     private static readonly TimeSpan DefaultRetryDelay = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan MaxRetryDelay = TimeSpan.FromSeconds(60);
-    private readonly ILogger<LoggingHttpHandler> _logger = logger ?? NullLogger<LoggingHttpHandler>.Instance;
+    private readonly ILogger<LoggingHttpHandler> _logger;
+
+    public LoggingHttpHandler(
+        HttpMessageHandler innerHandler,
+        ILogger<LoggingHttpHandler>? logger = null)
+        : base(innerHandler)
+    {
+        _logger = logger ?? NullLogger<LoggingHttpHandler>.Instance;
+    }
 
     public LoggingHttpHandler(ILogger<LoggingHttpHandler>? logger = null)
         : this(new HttpClientHandler(), logger)
     {
     }
+
+    private LoggingHttpHandler(ILogger<LoggingHttpHandler>? logger, bool forHttpClientFactory)
+        : base()
+    {
+        _logger = logger ?? NullLogger<LoggingHttpHandler>.Instance;
+    }
+
+    /// <summary>
+    /// Creates a <see cref="LoggingHttpHandler"/> without a pre-attached inner handler,
+    /// for use with <see cref="IHttpClientFactory"/> handler pipelines.
+    /// </summary>
+    public static LoggingHttpHandler CreateForFactory(ILogger<LoggingHttpHandler>? logger = null)
+        => new(logger, forHttpClientFactory: true);
 
     protected override async Task<HttpResponseMessage> SendAsync(
         HttpRequestMessage request,

@@ -284,6 +284,53 @@ public class AgentFactoryLmStudioTests
     }
 
     [Fact]
+    public void WikiGenerator_ResolveDocumentParallelism_CapsLmStudioToOneByDefault()
+    {
+        var lmOptions = new WikiGeneratorOptions
+        {
+            ContentRequestType = AiRequestType.LMStudio,
+            ParallelCount = 3
+        };
+        var geminiOptions = new WikiGeneratorOptions
+        {
+            ContentRequestType = AiRequestType.Gemini,
+            ParallelCount = 3
+        };
+
+        Assert.Equal(1, WikiGenerator.ResolveDocumentParallelism(lmOptions));
+        Assert.Equal(3, WikiGenerator.ResolveDocumentParallelism(geminiOptions));
+    }
+
+    [Fact]
+    public async Task OpenAiStreaming_ZeroSdkRetries_FailsImmediatelyOnTimeoutWithoutHiddenRetries()
+    {
+        var handler = new DelayedHttpMessageHandler(TimeSpan.FromSeconds(2));
+        using var httpClient = new HttpClient(handler)
+        {
+            Timeout = Timeout.InfiniteTimeSpan
+        };
+        var options = new OpenAI.OpenAIClientOptions
+        {
+            Endpoint = new Uri("http://127.0.0.1:1234/v1"),
+            NetworkTimeout = TimeSpan.FromMilliseconds(200),
+            RetryPolicy = new System.ClientModel.Primitives.ClientRetryPolicy(maxRetries: 0),
+            Transport = new System.ClientModel.Primitives.HttpClientPipelineTransport(httpClient)
+        };
+        var client = new OpenAI.OpenAIClient(new System.ClientModel.ApiKeyCredential("lm-studio"), options)
+            .GetChatClient("test-model")
+            .AsIChatClient();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(async () =>
+        {
+            await foreach (var _ in client.GetStreamingResponseAsync([new Microsoft.Extensions.AI.ChatMessage(Microsoft.Extensions.AI.ChatRole.User, "hi")]))
+            {
+            }
+        });
+
+        Assert.Equal(1, handler.CallCount);
+    }
+
+    [Fact]
     public async Task OpenAiStreaming_UsesConfiguredNetworkTimeoutNotDefault100s()
     {
         var handler = new DelayedHttpMessageHandler(TimeSpan.FromSeconds(2));
@@ -377,10 +424,14 @@ public class AgentFactoryLmStudioTests
 
     private sealed class DelayedHttpMessageHandler(TimeSpan delay) : HttpMessageHandler
     {
+        public int CallCount => _callCount;
+        private int _callCount;
+
         protected override async Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request,
             CancellationToken cancellationToken)
         {
+            Interlocked.Increment(ref _callCount);
             await Task.Delay(delay, cancellationToken);
             return new HttpResponseMessage(HttpStatusCode.OK);
         }

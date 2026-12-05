@@ -1,7 +1,9 @@
 using System.Diagnostics;
+using System.Text;
 using LibGit2Sharp;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
+using OpenDeepWiki.Agents.Tools;
 using OpenDeepWiki.Entities;
 using GitRepository = LibGit2Sharp.Repository;
 
@@ -324,7 +326,8 @@ public class RepositoryAnalyzer : IRepositoryAnalyzer
     }
 
     /// <summary>
-    /// Clones a repository to the working directory.
+    /// Clones a repository to the working directory using the git CLI as a blobless partial clone
+    /// (--filter=blob:none --single-branch) with standard TLS certificate verification.
     /// </summary>
     private async Task CloneRepositoryAsync(
         RepositoryWorkspace workspace,
@@ -333,77 +336,68 @@ public class RepositoryAnalyzer : IRepositoryAnalyzer
     {
         var stopwatch = Stopwatch.StartNew();
         _logger.LogInformation(
-            "Starting repository clone. GitUrl: {Url}, Branch: {Branch}, TargetPath: {Path}",
+            "Starting blobless repository clone. GitUrl: {Url}, Branch: {Branch}, TargetPath: {Path}",
             workspace.GitUrl, workspace.BranchName, workspace.WorkingDirectory);
-
-        // Clean up any existing partial clone
-        if (Directory.Exists(workspace.WorkingDirectory))
-        {
-            _logger.LogDebug("Removing existing partial clone at {Path}", workspace.WorkingDirectory);
-            DeleteDirectoryRecursive(workspace.WorkingDirectory);
-        }
-
-        var cloneOptions = new CloneOptions
-        {
-            BranchName = workspace.BranchName,
-            RecurseSubmodules = false
-        };
-
-        // Skip SSL certificate verification (to resolve TLS decryption errors)
-        cloneOptions.FetchOptions.CertificateCheck = (_, _, _) => true;
-
-        if (credentials != null)
-        {
-            cloneOptions.FetchOptions.CredentialsProvider = (_, _, _) => credentials;
-        }
 
         var retryCount = 0;
         Exception? lastException = null;
+        var useBloblessFilter = true;
 
         while (retryCount < _options.MaxRetryAttempts)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
+            // Clean up any existing partial clone before each attempt
+            if (Directory.Exists(workspace.WorkingDirectory))
+            {
+                _logger.LogDebug("Removing existing partial clone at {Path}", workspace.WorkingDirectory);
+                DeleteDirectoryRecursive(workspace.WorkingDirectory);
+            }
+
             try
             {
                 _logger.LogDebug(
-                    "Clone attempt {Attempt}/{MaxAttempts}. GitUrl: {Url}",
-                    retryCount + 1, _options.MaxRetryAttempts, workspace.GitUrl);
+                    "Clone attempt {Attempt}/{MaxAttempts} (blobless={Blobless}). GitUrl: {Url}",
+                    retryCount + 1, _options.MaxRetryAttempts, useBloblessFilter, workspace.GitUrl);
 
-                await Task.Run(() =>
+                var args = new List<string> { "clone" };
+                if (useBloblessFilter)
                 {
-                    GitRepository.Clone(workspace.GitUrl, workspace.WorkingDirectory, cloneOptions);
-                    
-                    // Explicitly checkout the target branch after clone
-                    using var repo = new GitRepository(workspace.WorkingDirectory);
-                    var targetBranch = repo.Branches[workspace.BranchName] 
-                        ?? repo.Branches[$"origin/{workspace.BranchName}"];
-                    
-                    if (targetBranch != null)
-                    {
-                        if (targetBranch.IsRemote)
-                        {
-                            // Create local tracking branch from remote
-                            var localBranch = repo.Branches[workspace.BranchName];
-                            if (localBranch == null)
-                            {
-                                localBranch = repo.CreateBranch(workspace.BranchName, targetBranch.Tip);
-                                repo.Branches.Update(localBranch, b => b.TrackedBranch = targetBranch.CanonicalName);
-                            }
-                            targetBranch = localBranch;
-                        }
-                        Commands.Checkout(repo, targetBranch);
-                    }
-                }, cancellationToken);
+                    args.Add("--filter=blob:none");
+                }
+                args.Add("--single-branch");
+                if (!string.IsNullOrWhiteSpace(workspace.BranchName))
+                {
+                    args.Add("--branch");
+                    args.Add(workspace.BranchName);
+                }
+                args.Add("--");
+                args.Add(workspace.GitUrl);
+                args.Add(workspace.WorkingDirectory);
+
+                await RunGitCliAsync(workingDirectory: null, args, credentials, cancellationToken);
+                GitTool.InvalidateWorkspaceIndex(workspace.WorkingDirectory);
 
                 stopwatch.Stop();
                 _logger.LogInformation(
-                    "Repository cloned successfully. GitUrl: {Url}, Branch: {Branch}, TargetPath: {Path}, Duration: {Duration}ms",
-                    workspace.GitUrl, workspace.BranchName, workspace.WorkingDirectory, stopwatch.ElapsedMilliseconds);
+                    "Repository cloned successfully. GitUrl: {Url}, Branch: {Branch}, TargetPath: {Path}, Blobless: {Blobless}, Duration: {Duration}ms",
+                    workspace.GitUrl, workspace.BranchName, workspace.WorkingDirectory, useBloblessFilter, stopwatch.ElapsedMilliseconds);
                 return;
             }
-            catch (LibGit2SharpException ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
+                // Fall back to standard single-branch clone if the remote server rejects partial clone filters
+                if (useBloblessFilter &&
+                    (ex.Message.Contains("filter", StringComparison.OrdinalIgnoreCase) ||
+                     ex.Message.Contains("partial clone", StringComparison.OrdinalIgnoreCase)))
+                {
+                    _logger.LogWarning(
+                        "Remote rejected blobless partial clone; falling back to --single-branch clone. GitUrl: {Url}",
+                        workspace.GitUrl);
+                    useBloblessFilter = false;
+                    continue;
+                }
+
                 lastException = ex;
                 retryCount++;
 
@@ -435,7 +429,8 @@ public class RepositoryAnalyzer : IRepositoryAnalyzer
     }
 
     /// <summary>
-    /// Pulls latest changes from the remote repository.
+    /// Updates an existing working directory using git fetch + checkout + reset --hard
+    /// (avoids merge conflicts and handles force-pushed branches cleanly).
     /// </summary>
     private async Task PullRepositoryAsync(
         RepositoryWorkspace workspace,
@@ -444,7 +439,7 @@ public class RepositoryAnalyzer : IRepositoryAnalyzer
     {
         var stopwatch = Stopwatch.StartNew();
         _logger.LogInformation(
-            "Starting repository pull. Path: {Path}, Branch: {Branch}",
+            "Starting repository fetch + reset. Path: {Path}, Branch: {Branch}",
             workspace.WorkingDirectory, workspace.BranchName);
 
         var retryCount = 0;
@@ -457,93 +452,47 @@ public class RepositoryAnalyzer : IRepositoryAnalyzer
             try
             {
                 _logger.LogDebug(
-                    "Pull attempt {Attempt}/{MaxAttempts}. Path: {Path}",
+                    "Fetch attempt {Attempt}/{MaxAttempts}. Path: {Path}",
                     retryCount + 1, _options.MaxRetryAttempts, workspace.WorkingDirectory);
 
-                await Task.Run(() =>
-                {
-                    using var repo = new GitRepository(workspace.WorkingDirectory);
+                var fetchArgs = new List<string> { "fetch", "origin", workspace.BranchName, "--prune" };
+                await RunGitCliAsync(workspace.WorkingDirectory, fetchArgs, credentials, cancellationToken);
 
-                    // Fetch from remote
-                    var remote = repo.Network.Remotes["origin"];
-                    var refSpecs = remote.FetchRefSpecs.Select(x => x.Specification);
+                var remoteRef = $"origin/{workspace.BranchName}";
+                await RunGitCliAsync(
+                    workspace.WorkingDirectory,
+                    ["checkout", "-B", workspace.BranchName, remoteRef],
+                    credentials: null,
+                    cancellationToken);
 
-                    var fetchOptions = new FetchOptions();
-                    // Skip SSL certificate verification (to resolve TLS decryption errors)
-                    fetchOptions.CertificateCheck = (_, _, _) => true;
-                    
-                    if (credentials != null)
-                    {
-                        fetchOptions.CredentialsProvider = (_, _, _) => credentials;
-                    }
+                await RunGitCliAsync(
+                    workspace.WorkingDirectory,
+                    ["reset", "--hard", remoteRef],
+                    credentials: null,
+                    cancellationToken);
 
-                    _logger.LogDebug("Fetching from remote 'origin'");
-                    Commands.Fetch(repo, remote.Name, refSpecs, fetchOptions, null);
-
-                    // Checkout the target branch
-                    var branch = repo.Branches[workspace.BranchName] 
-                        ?? repo.Branches[$"origin/{workspace.BranchName}"];
-
-                    if (branch == null)
-                    {
-                        throw new InvalidOperationException($"Branch '{workspace.BranchName}' not found");
-                    }
-
-                    _logger.LogDebug("Found branch: {BranchName}, IsRemote: {IsRemote}", 
-                        branch.FriendlyName, branch.IsRemote);
-
-                    // If it's a remote tracking branch, create a local branch
-                    if (branch.IsRemote)
-                    {
-                        var localBranch = repo.Branches[workspace.BranchName];
-                        if (localBranch == null)
-                        {
-                            _logger.LogDebug("Creating local branch from remote tracking branch");
-                            localBranch = repo.CreateBranch(workspace.BranchName, branch.Tip);
-                            repo.Branches.Update(localBranch, b => b.TrackedBranch = branch.CanonicalName);
-                        }
-                        branch = localBranch;
-                    }
-
-                    _logger.LogDebug("Checking out branch: {BranchName}", branch.FriendlyName);
-                    Commands.Checkout(repo, branch);
-
-                    // Pull (merge) changes
-                    var pullOptions = new PullOptions
-                    {
-                        FetchOptions = fetchOptions,
-                        MergeOptions = new MergeOptions
-                        {
-                            FastForwardStrategy = FastForwardStrategy.Default
-                        }
-                    };
-
-                    var signature = new Signature("OpenDeepWiki", "wiki@opendeepwiki.local", DateTimeOffset.Now);
-                    _logger.LogDebug("Pulling changes");
-                    Commands.Pull(repo, signature, pullOptions);
-
-                }, cancellationToken);
+                GitTool.InvalidateWorkspaceIndex(workspace.WorkingDirectory);
 
                 stopwatch.Stop();
                 _logger.LogInformation(
-                    "Repository pulled successfully. Path: {Path}, Branch: {Branch}, Duration: {Duration}ms",
+                    "Repository updated via fetch + reset successfully. Path: {Path}, Branch: {Branch}, Duration: {Duration}ms",
                     workspace.WorkingDirectory, workspace.BranchName, stopwatch.ElapsedMilliseconds);
                 return;
             }
-            catch (LibGit2SharpException ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 lastException = ex;
                 retryCount++;
 
                 _logger.LogWarning(
                     ex,
-                    "Pull attempt {Attempt}/{MaxAttempts} failed. Path: {Path}, ErrorMessage: {ErrorMessage}",
+                    "Fetch/reset attempt {Attempt}/{MaxAttempts} failed. Path: {Path}, ErrorMessage: {ErrorMessage}",
                     retryCount, _options.MaxRetryAttempts, workspace.WorkingDirectory, ex.Message);
 
                 if (retryCount < _options.MaxRetryAttempts)
                 {
                     _logger.LogInformation(
-                        "Retrying pull in {Delay}ms. Path: {Path}",
+                        "Retrying fetch/reset in {Delay}ms. Path: {Path}",
                         _options.RetryDelayMs, workspace.WorkingDirectory);
 
                     await Task.Delay(_options.RetryDelayMs, cancellationToken);
@@ -554,12 +503,80 @@ public class RepositoryAnalyzer : IRepositoryAnalyzer
         stopwatch.Stop();
         _logger.LogError(
             lastException,
-            "Repository pull failed after all retry attempts. Path: {Path}, Attempts: {Attempts}, Duration: {Duration}ms",
+            "Repository fetch/reset failed after all retry attempts. Path: {Path}, Attempts: {Attempts}, Duration: {Duration}ms",
             workspace.WorkingDirectory, _options.MaxRetryAttempts, stopwatch.ElapsedMilliseconds);
 
         throw new InvalidOperationException(
-            $"Failed to pull repository after {_options.MaxRetryAttempts} attempts",
+            $"Failed to update repository after {_options.MaxRetryAttempts} attempts",
             lastException);
+    }
+
+    /// <summary>
+    /// Executes a git CLI command with optional HTTP Basic credentials passed via -c http.extraHeader
+    /// (never written to .git/config or logs) and standard TLS verification enabled.
+    /// </summary>
+    private static async Task RunGitCliAsync(
+        string? workingDirectory,
+        IEnumerable<string> arguments,
+        Credentials? credentials,
+        CancellationToken cancellationToken)
+    {
+        var psi = new ProcessStartInfo("git")
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8
+        };
+
+        if (!string.IsNullOrWhiteSpace(workingDirectory))
+        {
+            psi.WorkingDirectory = workingDirectory;
+        }
+
+        psi.Environment["GIT_TERMINAL_PROMPT"] = "0";
+
+        if (credentials is UsernamePasswordCredentials upc &&
+            (!string.IsNullOrEmpty(upc.Username) || !string.IsNullOrEmpty(upc.Password)))
+        {
+            var tokenBytes = Encoding.UTF8.GetBytes($"{upc.Username}:{upc.Password}");
+            var basicHeader = $"Authorization: Basic {Convert.ToBase64String(tokenBytes)}";
+            psi.ArgumentList.Add("-c");
+            psi.ArgumentList.Add($"http.extraHeader={basicHeader}");
+        }
+
+        foreach (var arg in arguments)
+        {
+            psi.ArgumentList.Add(arg);
+        }
+
+        using var process = Process.Start(psi)
+            ?? throw new InvalidOperationException("Failed to start 'git' CLI process.");
+
+        var stdoutTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
+        var stderrTask = process.StandardError.ReadToEndAsync(cancellationToken);
+
+        try
+        {
+            await process.WaitForExitAsync(cancellationToken);
+        }
+        catch (OperationCanceledException)
+        {
+            try { process.Kill(entireProcessTree: true); } catch { }
+            throw;
+        }
+
+        var stdout = await stdoutTask;
+        var stderr = await stderrTask;
+
+        if (process.ExitCode != 0)
+        {
+            var detail = string.IsNullOrWhiteSpace(stderr) ? stdout : stderr;
+            throw new InvalidOperationException(
+                $"git exited with code {process.ExitCode}: {detail.Trim()}");
+        }
     }
 
 

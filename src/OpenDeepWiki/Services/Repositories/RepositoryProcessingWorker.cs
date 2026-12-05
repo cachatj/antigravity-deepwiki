@@ -17,7 +17,8 @@ namespace OpenDeepWiki.Services.Repositories;
 public class RepositoryProcessingWorker(
     IServiceScopeFactory scopeFactory,
     ILogger<RepositoryProcessingWorker> logger,
-    IOptionsMonitor<WikiGeneratorOptions> wikiOptions) : BackgroundService
+    IOptionsMonitor<WikiGeneratorOptions> wikiOptions,
+    RepositoryProcessingSignal? processingSignal = null) : BackgroundService
 {
     private static readonly TimeSpan PollingInterval = TimeSpan.FromSeconds(30);
     private WikiGeneratorOptions _wikiOptions => wikiOptions.CurrentValue;
@@ -43,7 +44,14 @@ public class RepositoryProcessingWorker(
                 logger.LogError(ex, "Repository processing loop failed unexpectedly");
             }
 
-            await Task.Delay(PollingInterval, stoppingToken);
+            if (processingSignal != null)
+            {
+                await processingSignal.WaitAsync(PollingInterval, stoppingToken);
+            }
+            else
+            {
+                await Task.Delay(PollingInterval, stoppingToken);
+            }
         }
 
         logger.LogInformation("Repository processing worker stopped");
@@ -359,9 +367,34 @@ public class RepositoryProcessingWorker(
                     cancellationToken: stoppingToken);
             }
 
+            var languageIds = languages.Select(l => l.Id).ToList();
+            var hasExistingDocs = await context.DocFiles
+                .AsNoTracking()
+                .AnyAsync(d => languageIds.Contains(d.BranchLanguageId) && !d.IsDeleted, stoppingToken);
+
+            // Skip redundant runs when commit is unchanged and documentation already exists.
+            // (Manual full regeneration deletes DocFiles first, so hasExistingDocs will be false.)
+            if (workspace.IsIncremental &&
+                !string.IsNullOrEmpty(workspace.PreviousCommitId) &&
+                string.Equals(workspace.PreviousCommitId, workspace.CommitId, StringComparison.OrdinalIgnoreCase) &&
+                hasExistingDocs)
+            {
+                logger.LogInformation(
+                    "Branch '{BranchName}' commit unchanged ({Commit}) with existing docs; skipping processing.",
+                    branch.BranchName, shortCommit);
+
+                if (processingLogService != null)
+                {
+                    await processingLogService.LogAsync(repository.Id, ProcessingStep.Workspace,
+                        $"[Skipped] Branch '{branch.BranchName}' unchanged at commit {shortCommit}; skipping redundant wiki generation",
+                        cancellationToken: stoppingToken);
+                }
+                return;
+            }
+
             // Check if this is an incremental update
-            var isIncremental = workspace.IsIncremental && 
-                                workspace.PreviousCommitId != workspace.CommitId;
+            var isIncremental = workspace.IsIncremental &&
+                                !string.Equals(workspace.PreviousCommitId, workspace.CommitId, StringComparison.OrdinalIgnoreCase);
 
             string[]? changedFiles = null;
             if (isIncremental)
@@ -378,11 +411,27 @@ public class RepositoryProcessingWorker(
                     workspace.PreviousCommitId,
                     workspace.CommitId);
 
+                if (changedFiles.Length == 0 && hasExistingDocs)
+                {
+                    if (processingLogService != null)
+                    {
+                        await processingLogService.LogAsync(repository.Id, ProcessingStep.Workspace,
+                            $"[Skipped] Branch '{branch.BranchName}' commit changed ({shortPrevCommit}..{shortCommit}) with 0 changed files; skipping regeneration",
+                            cancellationToken: stoppingToken);
+                    }
+
+                    branch.LastCommitId = workspace.CommitId;
+                    branch.LastProcessedAt = DateTime.UtcNow;
+                    context.RepositoryBranches.Update(branch);
+                    await context.SaveChangesAsync(stoppingToken);
+                    return;
+                }
+
                 if (processingLogService != null)
                 {
                     var modeMessage = changedFiles.Length > 0
                         ? $"Incremental update detected for branch '{branch.BranchName}': {changedFiles.Length} changed file(s) ({shortPrevCommit}..{shortCommit}) - {ProcessingLogFormatter.FormatChangedFilesPreview(changedFiles)}"
-                        : $"Branch '{branch.BranchName}' commit changed ({shortPrevCommit}..{shortCommit}) with 0 tracked file diffs; running full wiki generation";
+                        : $"Branch '{branch.BranchName}' commit changed ({shortPrevCommit}..{shortCommit}) with no existing docs; running full wiki generation";
                     await processingLogService.LogAsync(repository.Id, ProcessingStep.Workspace,
                         modeMessage, cancellationToken: stoppingToken);
                 }
@@ -395,7 +444,7 @@ public class RepositoryProcessingWorker(
             else if (workspace.IsIncremental && processingLogService != null)
             {
                 await processingLogService.LogAsync(repository.Id, ProcessingStep.Workspace,
-                    $"Branch '{branch.BranchName}' unchanged at commit {shortCommit}; running full wiki generation",
+                    $"Branch '{branch.BranchName}' at commit {shortCommit} has no existing docs; running full wiki generation",
                     cancellationToken: stoppingToken);
             }
 

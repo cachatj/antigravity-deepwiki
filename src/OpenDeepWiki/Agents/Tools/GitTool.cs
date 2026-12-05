@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -43,6 +44,40 @@ public class GitTool
     static GitTool()
     {
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+    }
+
+    private sealed record WorkspaceIndexEntry(string FullPath, string RelativePath, bool IsBinary);
+    private sealed record CachedWorkspaceIndex(DateTime FingerprintUtc, WorkspaceIndexEntry[] Files, List<GitIgnoreRule> IgnoreRules);
+
+    private static readonly ConcurrentDictionary<string, CachedWorkspaceIndex> WorkspaceIndexCache =
+        new(PathComparison == StringComparison.OrdinalIgnoreCase
+            ? StringComparer.OrdinalIgnoreCase
+            : StringComparer.Ordinal);
+
+    private static readonly HashSet<string> BinaryExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".exe", ".dll", ".so", ".dylib", ".bin", ".obj", ".o",
+        ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".svg",
+        ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
+        ".zip", ".tar", ".gz", ".rar", ".7z",
+        ".mp3", ".mp4", ".avi", ".mov", ".wav",
+        ".ttf", ".otf", ".woff", ".woff2", ".eot",
+        ".db", ".sqlite", ".mdb"
+    };
+
+    /// <summary>
+    /// Invalidates the cached workspace file index (e.g., after git fetch/reset or workspace cleanup).
+    /// </summary>
+    public static void InvalidateWorkspaceIndex(string workingDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(workingDirectory))
+        {
+            return;
+        }
+
+        var normalized = Path.GetFullPath(workingDirectory)
+            .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        WorkspaceIndexCache.TryRemove(normalized, out _);
     }
 
     private readonly string _workingDirectory;
@@ -92,9 +127,174 @@ public class GitTool
             throw new DirectoryNotFoundException($"Working directory does not exist: {_workingDirectory}");
         }
 
-        // Parse .gitignore, then .deepwikiignore (same syntax) for wiki-specific exclusions
-        // such as archived notebooks or scratch folders that would otherwise dilute the docs.
-        _gitIgnoreRules = LoadIgnoreRules(_workingDirectory);
+        // Reuse cached .gitignore/.deepwikiignore rules and workspace file index across pages
+        _gitIgnoreRules = GetOrBuildWorkspaceIndex().IgnoreRules;
+    }
+
+    private CachedWorkspaceIndex GetOrBuildWorkspaceIndex()
+    {
+        var fingerprint = ComputeWorkspaceFingerprint(_workingDirectory);
+        if (WorkspaceIndexCache.TryGetValue(_workingDirectory, out var cached) &&
+            cached.FingerprintUtc == fingerprint)
+        {
+            return cached;
+        }
+
+        var ignoreRules = LoadIgnoreRules(_workingDirectory);
+        var deepWikiRules = ParseIgnoreFile(Path.Combine(_workingDirectory, ".deepwikiignore"));
+        var files = TryBuildIndexWithGitLsFiles(_workingDirectory, deepWikiRules)
+            ?? BuildIndexByDirectoryWalk(_workingDirectory, ignoreRules);
+
+        var built = new CachedWorkspaceIndex(fingerprint, files, ignoreRules);
+        WorkspaceIndexCache[_workingDirectory] = built;
+        return built;
+    }
+
+    private static DateTime ComputeWorkspaceFingerprint(string workingDirectory)
+    {
+        var latest = Directory.GetLastWriteTimeUtc(workingDirectory);
+        var probePaths = new[]
+        {
+            Path.Combine(workingDirectory, ".git", "index"),
+            Path.Combine(workingDirectory, ".git", "HEAD"),
+            Path.Combine(workingDirectory, ".gitignore"),
+            Path.Combine(workingDirectory, ".deepwikiignore")
+        };
+
+        foreach (var probe in probePaths)
+        {
+            if (File.Exists(probe))
+            {
+                var t = File.GetLastWriteTimeUtc(probe);
+                if (t > latest) latest = t;
+            }
+        }
+
+        return latest;
+    }
+
+    private WorkspaceIndexEntry[]? TryBuildIndexWithGitLsFiles(string workingDirectory, List<GitIgnoreRule> deepWikiRules)
+    {
+        if (!Directory.Exists(Path.Combine(workingDirectory, ".git")))
+        {
+            return null;
+        }
+
+        try
+        {
+            var psi = new ProcessStartInfo("git")
+            {
+                WorkingDirectory = workingDirectory,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                StandardOutputEncoding = Encoding.UTF8
+            };
+            psi.ArgumentList.Add("ls-files");
+            psi.ArgumentList.Add("-z");
+            psi.ArgumentList.Add("--cached");
+            psi.ArgumentList.Add("--others");
+            psi.ArgumentList.Add("--exclude-standard");
+
+            using var process = Process.Start(psi);
+            if (process == null)
+            {
+                return null;
+            }
+
+            var output = process.StandardOutput.ReadToEnd();
+            if (!process.WaitForExit(10_000) || process.ExitCode != 0)
+            {
+                try { process.Kill(entireProcessTree: true); } catch { }
+                return null;
+            }
+
+            var entries = new List<WorkspaceIndexEntry>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var rawPath in output.Split('\0', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var relativePath = rawPath.Replace('\\', '/');
+                if (IsHiddenRelativePath(relativePath) || IsIgnored(deepWikiRules, relativePath))
+                {
+                    continue;
+                }
+
+                if (!seen.Add(relativePath))
+                {
+                    continue;
+                }
+
+                var fullPath = Path.Combine(workingDirectory, relativePath.Replace('/', Path.DirectorySeparatorChar));
+                if (!File.Exists(fullPath))
+                {
+                    continue;
+                }
+
+                entries.Add(new WorkspaceIndexEntry(fullPath, relativePath, IsBinaryFile(relativePath)));
+            }
+
+            entries.Sort((a, b) => StringComparer.Ordinal.Compare(a.RelativePath, b.RelativePath));
+            return entries.ToArray();
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private WorkspaceIndexEntry[] BuildIndexByDirectoryWalk(string workingDirectory, List<GitIgnoreRule> ignoreRules)
+    {
+        var entries = new List<WorkspaceIndexEntry>();
+        var directoriesToProcess = new Queue<string>();
+        directoriesToProcess.Enqueue(workingDirectory);
+
+        while (directoriesToProcess.Count > 0)
+        {
+            var currentDir = directoriesToProcess.Dequeue();
+
+            string[] subDirs = Array.Empty<string>();
+            try
+            {
+                subDirs = Directory.GetDirectories(currentDir);
+            }
+            catch { /* Skip inaccessible dirs */ }
+
+            foreach (var dir in subDirs)
+            {
+                var relativeDir = GetRelativePath(dir);
+                if (!IsIgnored(ignoreRules, relativeDir) && !IsHiddenRelativePath(relativeDir))
+                {
+                    directoriesToProcess.Enqueue(dir);
+                }
+            }
+
+            string[] currentFiles = Array.Empty<string>();
+            try
+            {
+                currentFiles = Directory.GetFiles(currentDir);
+            }
+            catch { /* Skip inaccessible files */ }
+
+            foreach (var file in currentFiles)
+            {
+                var relativePath = GetRelativePath(file);
+                if (!IsIgnored(ignoreRules, relativePath) && !IsHiddenRelativePath(relativePath))
+                {
+                    entries.Add(new WorkspaceIndexEntry(file, relativePath, IsBinaryFile(relativePath)));
+                }
+            }
+        }
+
+        entries.Sort((a, b) => StringComparer.Ordinal.Compare(a.RelativePath, b.RelativePath));
+        return entries.ToArray();
+    }
+
+    private static bool IsHiddenRelativePath(string relativePath)
+    {
+        var parts = relativePath.Split('/', '\\');
+        return parts.Any(p => p.StartsWith('.') && p != ".");
     }
 
     /// <summary>
@@ -121,54 +321,19 @@ public class GitTool
     /// </summary>
     /// <param name="glob">Glob pattern or comma-separated glob patterns (e.g., "*.cs", "**/*.json", "**/*.sql,**/*.py")</param>
     /// <returns>Enumerable of matching file paths (full paths)</returns>
-    private IEnumerable<string> EnumerateFilesWithGlob(string? glob)
+    private IEnumerable<WorkspaceIndexEntry> EnumerateIndexedFilesWithGlob(string? glob)
     {
         var patterns = ParseGlobPatterns(glob);
         var globRegexes = patterns.Count == 0
             ? null
             : patterns.Select(GlobToRegex).ToArray();
 
-        var directoriesToProcess = new Queue<string>();
-        directoriesToProcess.Enqueue(_workingDirectory);
-
-        while (directoriesToProcess.Count > 0)
+        var indexedFiles = GetOrBuildWorkspaceIndex().Files;
+        foreach (var entry in indexedFiles)
         {
-            var currentDir = directoriesToProcess.Dequeue();
-
-            string[] subDirs = Array.Empty<string>();
-            try
+            if (globRegexes == null || globRegexes.Any(r => r.IsMatch(entry.RelativePath)))
             {
-                subDirs = Directory.GetDirectories(currentDir);
-            }
-            catch { /* Skip inaccessible dirs */ }
-
-            foreach (var dir in subDirs)
-            {
-                var relativeDir = GetRelativePath(dir);
-                // Skip ignored or hidden directories completely so we don't scan their contents
-                if (!IsIgnoredByGitIgnore(relativeDir) && !IsHiddenPath(dir))
-                {
-                    directoriesToProcess.Enqueue(dir);
-                }
-            }
-
-            string[] currentFiles = Array.Empty<string>();
-            try
-            {
-                currentFiles = Directory.GetFiles(currentDir);
-            }
-            catch { /* Skip inaccessible files */ }
-
-            foreach (var file in currentFiles)
-            {
-                var relativePath = GetRelativePath(file);
-                if (!IsIgnoredByGitIgnore(relativePath) && !IsHiddenPath(file))
-                {
-                    if (globRegexes == null || globRegexes.Any(r => r.IsMatch(relativePath)))
-                    {
-                        yield return file;
-                    }
-                }
+                yield return entry;
             }
         }
     }
@@ -270,7 +435,8 @@ public class GitTool
         var pattern = new StringBuilder("^");
         AppendGlobFragmentToRegex(glob, pattern);
         pattern.Append('$');
-        return new Regex(pattern.ToString(), RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        // Avoid RegexOptions.Compiled on one-shot per-call globs
+        return new Regex(pattern.ToString(), RegexOptions.IgnoreCase, TimeSpan.FromSeconds(5));
     }
 
     private static void AppendGlobFragmentToRegex(string glob, StringBuilder pattern)
@@ -901,13 +1067,10 @@ Pattern Examples:
 
         try
         {
-            var regexOptions = RegexOptions.Compiled;
-            if (!caseSensitive)
-            {
-                regexOptions |= RegexOptions.IgnoreCase;
-            }
+            // Avoid RegexOptions.Compiled on one-shot model-supplied search patterns
+            var regexOptions = caseSensitive ? RegexOptions.None : RegexOptions.IgnoreCase;
 
-            var regex = new Regex(pattern, regexOptions);
+            var regex = new Regex(pattern, regexOptions, TimeSpan.FromSeconds(5));
             var results = new ConcurrentBag<GrepResult>();
             var resultCount = 0;
 
@@ -915,8 +1078,9 @@ Pattern Examples:
         {
             try
             {
-                var files = EnumerateFilesWithGlob(glob)
-                    .Where(f => !IsBinaryFile(f) && !IsHiddenPath(f));
+                var files = EnumerateIndexedFilesWithGlob(glob)
+                    .Where(entry => !entry.IsBinary)
+                    .Select(entry => entry.FullPath);
 
                 Parallel.ForEach(files, new ParallelOptions
                     {
@@ -1138,10 +1302,8 @@ Glob Examples:
     {
         return await Task.Run(() =>
         {
-            return EnumerateFilesWithGlob(glob)
-                .Where(f => !IsHiddenPath(f))
-                .Select(GetRelativePath)
-                .OrderBy(f => f)
+            return EnumerateIndexedFilesWithGlob(glob)
+                .Select(entry => entry.RelativePath)
                 .Take(maxResults)
                 .ToArray();
         }, cancellationToken);
@@ -1179,19 +1341,8 @@ Glob Examples:
     /// </summary>
     private static bool IsBinaryFile(string filePath)
     {
-        var binaryExtensions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-        {
-            ".exe", ".dll", ".so", ".dylib", ".bin", ".obj", ".o",
-            ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".svg",
-            ".pdf", ".doc", ".docx", ".xls", ".xlsx", ".ppt", ".pptx",
-            ".zip", ".tar", ".gz", ".rar", ".7z",
-            ".mp3", ".mp4", ".avi", ".mov", ".wav",
-            ".ttf", ".otf", ".woff", ".woff2", ".eot",
-            ".db", ".sqlite", ".mdb"
-        };
-
         var extension = Path.GetExtension(filePath);
-        return binaryExtensions.Contains(extension);
+        return BinaryExtensions.Contains(extension);
     }
 
     /// <summary>
@@ -1417,6 +1568,139 @@ Glob Examples:
         return sb.ToString();
     }
 
+    /// <summary>
+    /// Reads multiple files from the repository in a single batch call.
+    /// Significantly reduces tool-calling round-trips compared to reading files one at a time.
+    /// </summary>
+    [Description(@"Reads multiple files from the repository in a single call.
+
+Usage:
+- Pass an array of repository-relative file paths (e.g., ['dags/etl.py', 'sql/01_load.sql', 'config/run.config'])
+- Prefer ReadFiles over repeated ReadFile calls when inspecting several related files
+- Each file is returned with a '=== FILE: <path> ===' header and line numbers
+- Binary or missing files are noted inline without failing the rest of the batch")]
+    public async Task<string> ReadFilesAsync(
+        [Description("Array of repository-relative file paths to read")]
+        string[] relativePaths,
+        [Description("Maximum number of lines to read per file. Default: 500")]
+        int maxLinesPerFile = 500,
+        CancellationToken cancellationToken = default)
+    {
+        if (relativePaths == null || relativePaths.Length == 0)
+        {
+            return "ERROR: relativePaths cannot be empty. Provide one or more repository-relative file paths.";
+        }
+
+        const int maxBatchChars = 160_000;
+        var effectiveLimit = maxLinesPerFile > 0 ? maxLinesPerFile : 500;
+        var sb = new StringBuilder();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var rawPath in relativePaths)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (string.IsNullOrWhiteSpace(rawPath))
+            {
+                continue;
+            }
+
+            var trimmedPath = rawPath.Trim();
+            if (!seen.Add(trimmedPath))
+            {
+                continue;
+            }
+
+            if (sb.Length >= maxBatchChars)
+            {
+                sb.AppendLine($"=== SKIPPED (batch size limit reached): {trimmedPath} ===");
+                continue;
+            }
+
+            var content = await ReadAsync(trimmedPath, 1, effectiveLimit, cancellationToken);
+            var remaining = maxBatchChars - sb.Length;
+            sb.AppendLine($"=== FILE: {trimmedPath} ===");
+            if (content.Length > remaining)
+            {
+                sb.AppendLine(content[..Math.Max(0, remaining)]);
+                sb.AppendLine("... (truncated due to batch size limit)");
+            }
+            else
+            {
+                sb.AppendLine(content);
+            }
+            sb.AppendLine();
+        }
+
+        return sb.Length == 0
+            ? "ERROR: No valid file paths were provided."
+            : sb.ToString().TrimEnd();
+    }
+
+    /// <summary>
+    /// Preloads a set of catalog-declared source files up to a character budget (~60k tokens = 240,000 chars)
+    /// so they can be injected directly into the page generation prompt.
+    /// All successfully preloaded files are tracked in <see cref="GetReadFiles"/>.
+    /// </summary>
+    public async Task<(string Content, int PreloadedCount)> PreloadFilesAsync(
+        IEnumerable<string> relativePaths,
+        int maxTotalChars = 240_000,
+        int maxLinesPerFile = 800,
+        CancellationToken cancellationToken = default)
+    {
+        var sb = new StringBuilder();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var loadedCount = 0;
+
+        foreach (var rawPath in relativePaths)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (string.IsNullOrWhiteSpace(rawPath))
+            {
+                continue;
+            }
+
+            var trimmedPath = rawPath.Trim();
+            if (!seen.Add(trimmedPath))
+            {
+                continue;
+            }
+
+            if (sb.Length >= maxTotalChars)
+            {
+                break;
+            }
+
+            var content = await ReadAsync(trimmedPath, 1, maxLinesPerFile, cancellationToken);
+            if (content.StartsWith("ERROR:", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var remaining = maxTotalChars - sb.Length;
+            if (remaining < 200)
+            {
+                break;
+            }
+
+            sb.AppendLine($"### `{trimmedPath}`");
+            sb.AppendLine("```");
+            if (content.Length > remaining - 64)
+            {
+                sb.AppendLine(content[..Math.Max(0, remaining - 64)]);
+                sb.AppendLine("... (truncated to fit preload token budget; use ReadFile with offset/limit for more)");
+            }
+            else
+            {
+                sb.AppendLine(content);
+            }
+            sb.AppendLine("```");
+            sb.AppendLine();
+            loadedCount++;
+        }
+
+        return (sb.ToString().TrimEnd(), loadedCount);
+    }
+
     public List<AITool> GetTools()
     {
         return new List<AITool>
@@ -1424,6 +1708,10 @@ Glob Examples:
             AIFunctionFactory.Create(ReadAsync, new AIFunctionFactoryOptions
             {
                 Name = "ReadFile"
+            }),
+            AIFunctionFactory.Create(ReadFilesAsync, new AIFunctionFactoryOptions
+            {
+                Name = "ReadFiles"
             }),
             AIFunctionFactory.Create(ListFilesAsync, new AIFunctionFactoryOptions
             {

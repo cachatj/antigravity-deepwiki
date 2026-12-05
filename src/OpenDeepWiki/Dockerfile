@@ -4,8 +4,8 @@
 ARG CUSTOM_CERT_DIR="certs"
 
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS base
-# Install curl for Docker health checks and ca-certificates for custom CA support
-RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && rm -rf /var/lib/apt/lists/*
+# Install curl for Docker health checks, ca-certificates for custom CA support, and git for partial clones / ls-files
+RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates git && rm -rf /var/lib/apt/lists/*
 
 # Install custom CA certificates (.crt or .pem) from CUSTOM_CERT_DIR in the build context, if present
 ARG CUSTOM_CERT_DIR

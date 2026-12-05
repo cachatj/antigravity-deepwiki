@@ -17,19 +17,22 @@ public class AdminRepositoryService : IAdminRepositoryService
     private readonly IRepositoryAnalyzer _repositoryAnalyzer;
     private readonly IWikiGenerator _wikiGenerator;
     private readonly IProcessingLogService? _processingLogService;
+    private readonly RepositoryProcessingSignal? _processingSignal;
 
     public AdminRepositoryService(
         IContext context,
         IGitPlatformService gitPlatformService,
         IRepositoryAnalyzer repositoryAnalyzer,
         IWikiGenerator wikiGenerator,
-        IProcessingLogService? processingLogService = null)
+        IProcessingLogService? processingLogService = null,
+        RepositoryProcessingSignal? processingSignal = null)
     {
         _context = context;
         _gitPlatformService = gitPlatformService;
         _repositoryAnalyzer = repositoryAnalyzer;
         _wikiGenerator = wikiGenerator;
         _processingLogService = processingLogService;
+        _processingSignal = processingSignal;
     }
 
     public async Task<AdminRepositoryListResponse> GetRepositoriesAsync(int page, int pageSize, string? search, int? status)
@@ -464,6 +467,7 @@ public class AdminRepositoryService : IAdminRepositoryService
         repository.Status = RepositoryStatus.Pending;
         repository.UpdateTimestamp();
         await _context.SaveChangesAsync();
+        _processingSignal?.Notify();
 
         return new AdminRepositoryOperationResult
         {

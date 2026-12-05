@@ -33,6 +33,14 @@ public class CatalogItem : IEquatable<CatalogItem>
     public List<CatalogItem> Children { get; set; } = new();
 
     /// <summary>
+    /// Optional list of repository-relative source file paths relevant to this page.
+    /// Used to preload key source files directly into the page generation prompt.
+    /// </summary>
+    [JsonPropertyName("sources")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? Sources { get; set; }
+
+    /// <summary>
     /// Determines whether the specified CatalogItem is equal to the current CatalogItem.
     /// </summary>
     public bool Equals(CatalogItem? other)

@@ -19,6 +19,11 @@ public class DocTool
     private readonly GitTool? _gitTool;
 
     /// <summary>
+    /// Indicates whether <see cref="WriteAsync"/> or <see cref="EditAsync"/> succeeded during this tool's lifetime.
+    /// </summary>
+    public bool HasWritten { get; private set; }
+
+    /// <summary>
     /// Initializes a new instance of DocTool with the specified context, branch language, and catalog path.
     /// </summary>
     /// <param name="context">The database context.</param>
@@ -97,6 +102,7 @@ content: '# Overview\n\nThis is the overview section...'")]
                     existingDoc.SourceFiles = sourceFilesJson;
                     existingDoc.UpdateTimestamp();
                     await _context.SaveChangesAsync(cancellationToken);
+                    HasWritten = true;
                     return $"SUCCESS: Document '{_catalogPath}' has been updated successfully.";
                 }
             }
@@ -117,6 +123,7 @@ content: '# Overview\n\nThis is the overview section...'")]
             catalog.UpdateTimestamp();
 
             await _context.SaveChangesAsync(cancellationToken);
+            HasWritten = true;
             return $"SUCCESS: Document '{_catalogPath}' has been created successfully.";
         }
         catch (Exception ex)

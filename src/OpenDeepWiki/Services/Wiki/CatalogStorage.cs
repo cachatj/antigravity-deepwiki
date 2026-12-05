@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using OpenDeepWiki.EFCore;
@@ -13,6 +14,35 @@ public class CatalogStorage
 {
     private readonly IContext _context;
     private readonly string _branchLanguageId;
+
+    // In-memory cache of catalog-emitted source file hints per (branchLanguageId -> path -> sources).
+    // Stored in memory to avoid breaking existing SQLite schemas (EnsureCreated does not run migrations).
+    private static readonly ConcurrentDictionary<string, ConcurrentDictionary<string, List<string>>> SourcesCache =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Returns cached source file hints emitted by the catalog generator for a given catalog path, if any.
+    /// </summary>
+    public static IReadOnlyList<string> GetCachedSources(string branchLanguageId, string path)
+    {
+        if (string.IsNullOrWhiteSpace(branchLanguageId) || string.IsNullOrWhiteSpace(path))
+        {
+            return Array.Empty<string>();
+        }
+
+        if (SourcesCache.TryGetValue(branchLanguageId, out var map) &&
+            map.TryGetValue(path.Trim(), out var sources))
+        {
+            return sources;
+        }
+
+        return Array.Empty<string>();
+    }
+
+    /// <summary>
+    /// Returns cached source file hints for a path in this branch language.
+    /// </summary>
+    public IReadOnlyList<string> GetSources(string path) => GetCachedSources(_branchLanguageId, path);
     
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -75,9 +105,40 @@ public class CatalogStorage
             catalog.MarkAsDeleted();
         }
 
+        // Cache any source file hints emitted by the catalog generator
+        var branchSources = new ConcurrentDictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        CollectItemSources(root.Items, branchSources);
+        SourcesCache[_branchLanguageId] = branchSources;
+
         // Create new catalog items
         await CreateCatalogItemsAsync(root.Items, null, cancellationToken);
         await _context.SaveChangesAsync(cancellationToken);
+    }
+
+    private static void CollectItemSources(
+        IEnumerable<CatalogItem> items,
+        ConcurrentDictionary<string, List<string>> target)
+    {
+        foreach (var item in items)
+        {
+            if (!string.IsNullOrWhiteSpace(item.Path) && item.Sources is { Count: > 0 })
+            {
+                var cleaned = item.Sources
+                    .Where(s => !string.IsNullOrWhiteSpace(s))
+                    .Select(s => s.Trim())
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+                if (cleaned.Count > 0)
+                {
+                    target[item.Path.Trim()] = cleaned;
+                }
+            }
+
+            if (item.Children is { Count: > 0 })
+            {
+                CollectItemSources(item.Children, target);
+            }
+        }
     }
 
     /// <summary>
@@ -136,6 +197,15 @@ public class CatalogStorage
             await CreateCatalogItemsAsync(updatedItem.Children, existingCatalog.Id, cancellationToken);
         }
 
+        // Update cached source hints if provided
+        if (updatedItem.Sources is { Count: > 0 })
+        {
+            var branchSources = SourcesCache.GetOrAdd(
+                _branchLanguageId,
+                _ => new ConcurrentDictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase));
+            CollectItemSources(new[] { updatedItem }, branchSources);
+        }
+
         await _context.SaveChangesAsync(cancellationToken);
     }
 
@@ -190,12 +260,14 @@ public class CatalogStorage
     /// </summary>
     private CatalogItem BuildCatalogItemWithChildren(DocCatalog catalog, List<DocCatalog> allCatalogs)
     {
+        var cachedSources = GetCachedSources(_branchLanguageId, catalog.Path);
         var item = new CatalogItem
         {
             Title = catalog.Title,
             Path = catalog.Path,
             Order = catalog.Order,
-            Children = new List<CatalogItem>()
+            Children = new List<CatalogItem>(),
+            Sources = cachedSources.Count > 0 ? cachedSources.ToList() : null
         };
 
         var children = allCatalogs

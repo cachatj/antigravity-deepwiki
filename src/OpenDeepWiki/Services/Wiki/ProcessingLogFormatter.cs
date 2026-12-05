@@ -101,6 +101,7 @@ public static class ProcessingLogFormatter
         string detail = normalizedTool.ToLowerInvariant() switch
         {
             "readfile" => FormatReadFileDetail(arguments),
+            "readfiles" => FormatReadFilesDetail(arguments),
             "listfiles" => FormatListFilesDetail(arguments),
             "grep" => FormatGrepDetail(arguments),
             "writedoc" => FormatWriteDocDetail(arguments, documentPath),
@@ -478,6 +479,17 @@ public static class ProcessingLogFormatter
         }
 
         return displayPath;
+    }
+
+    private static string FormatReadFilesDetail(IDictionary<string, object?>? arguments)
+    {
+        var paths = GetStringArg(arguments, "relativePaths", "paths", "files");
+        if (string.IsNullOrEmpty(paths))
+        {
+            return "batch files";
+        }
+
+        return SanitizeSingleLine(paths, DefaultMaxArgumentLength);
     }
 
     private static string FormatListFilesDetail(IDictionary<string, object?>? arguments)

@@ -63,12 +63,13 @@ JSON Format:
       ""title"": ""Getting Started"",
       ""path"": ""1-getting-started"",
       ""order"": 1,
+      ""sources"": [""README.md"", ""src/main.py""],
       ""children"": []
     }
   ]
 }")]
     public async Task<string> WriteAsync(
-        [Description("Complete catalog JSON with 'items' array. Each item needs: title, path, order, children")]
+        [Description("Complete catalog JSON with 'items' array. Each item needs: title, path, order, children, and for leaf pages 'sources' (array of relevant repo-relative file paths)")]
         string catalogJson,
         CancellationToken cancellationToken = default)
     {

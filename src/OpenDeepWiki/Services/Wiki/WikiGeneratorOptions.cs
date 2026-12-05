@@ -56,10 +56,10 @@ public class WikiGeneratorOptions
     public string PromptsDirectory { get; set; } = "prompts";
 
     /// <summary>
-    /// Maximum retry attempts for AI generation operations.
+    /// Maximum transient-error retry attempts per AI agent call.
     /// Default: 3
     /// </summary>
-    public int MaxRetryAttempts { get; set; } = 5;
+    public int MaxRetryAttempts { get; set; } = 3;
 
     /// <summary>
     /// Delay between retry attempts in milliseconds.
@@ -70,9 +70,9 @@ public class WikiGeneratorOptions
     /// <summary>
     /// Maximum per-page retry attempts when a page fails due to transient errors
     /// (rate limits, 5xx, timeouts, or malformed structured output).
-    /// Default: 2. Can be configured via WIKI_PAGE_RETRIES environment variable.
+    /// Default: 1. Can be configured via WIKI_PAGE_RETRIES environment variable.
     /// </summary>
-    public int PageRetries { get; set; } = GetNonNegativeIntFromEnv("WIKI_PAGE_RETRIES", 2);
+    public int PageRetries { get; set; } = GetNonNegativeIntFromEnv("WIKI_PAGE_RETRIES", 1);
 
     /// <summary>
     /// Base delay in milliseconds for exponential backoff between per-page retry attempts.
@@ -87,11 +87,11 @@ public class WikiGeneratorOptions
     public int ParallelCount { get; set; } = GetParallelCountFromEnv();
 
     /// <summary>
-    /// Maximum model/tool round-trips per agent run. Gemini typically issues one ReadFile per turn,
-    /// so the old default of 20 was exhausted before WriteDoc/WriteCatalog was ever called.
+    /// Maximum model/tool round-trips per agent run.
+    /// With catalog source preloading and batch ReadFiles, pages typically need 3–8 turns.
     /// Override with WIKI_MAX_TOOL_ROUND_TRIPS.
     /// </summary>
-    public int MaxToolRoundTrips { get; set; } = GetIntFromEnv("WIKI_MAX_TOOL_ROUND_TRIPS", 60);
+    public int MaxToolRoundTrips { get; set; } = GetIntFromEnv("WIKI_MAX_TOOL_ROUND_TRIPS", 25);
 
     /// <summary>
     /// Maximum output tokens for AI generation.
@@ -163,7 +163,7 @@ public class WikiGeneratorOptions
             return count;
         }
 
-        return 5; // Default value
+        return 8; // Default value for hosted providers (LM Studio is auto-capped to 1)
     }
 
     /// <summary>

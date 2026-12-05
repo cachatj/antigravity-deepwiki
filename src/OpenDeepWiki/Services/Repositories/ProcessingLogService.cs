@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.RegularExpressions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -7,9 +8,10 @@ using OpenDeepWiki.Entities;
 namespace OpenDeepWiki.Services.Repositories;
 
 /// <summary>
-/// Processing log service implementation
+/// Processing log service implementation with in-memory buffering and 1-second batch flushes
+/// to eliminate SQLite write contention across parallel wiki generation agents.
 /// </summary>
-public class ProcessingLogService : IProcessingLogService
+public class ProcessingLogService : IProcessingLogService, IDisposable, IAsyncDisposable
 {
     private static readonly Regex FoundDocumentsRegex = new(
         @"Found\s*(\d+)\s*documents",
@@ -31,15 +33,22 @@ public class ProcessingLogService : IProcessingLogService
         @"\bout\s+of\s+(\d+)\b",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
+    private static readonly TimeSpan FlushInterval = TimeSpan.FromSeconds(1);
+
     private readonly IServiceScopeFactory _scopeFactory;
+    private readonly ConcurrentQueue<RepositoryProcessingLog> _pendingLogs = new();
+    private readonly SemaphoreSlim _flushLock = new(1, 1);
+    private readonly CancellationTokenSource _disposeCts = new();
+    private readonly Task _flushLoopTask;
 
     public ProcessingLogService(IServiceScopeFactory scopeFactory)
     {
         _scopeFactory = scopeFactory;
+        _flushLoopTask = Task.Run(() => FlushLoopAsync(_disposeCts.Token));
     }
 
     /// <inheritdoc />
-    public async Task LogAsync(
+    public Task LogAsync(
         string repositoryId,
         ProcessingStep step,
         string message,
@@ -47,11 +56,12 @@ public class ProcessingLogService : IProcessingLogService
         string? toolName = null,
         CancellationToken cancellationToken = default)
     {
-        // Use a separate scope to save logs so other operations are not affected
-        using var scope = _scopeFactory.CreateScope();
-        var context = scope.ServiceProvider.GetRequiredService<IContext>();
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return Task.CompletedTask;
+        }
 
-        var log = new RepositoryProcessingLog
+        _pendingLogs.Enqueue(new RepositoryProcessingLog
         {
             Id = Guid.NewGuid().ToString(),
             RepositoryId = repositoryId,
@@ -60,10 +70,109 @@ public class ProcessingLogService : IProcessingLogService
             IsAiOutput = isAiOutput,
             ToolName = toolName,
             CreatedAt = DateTime.UtcNow
-        };
+        });
 
-        context.RepositoryProcessingLogs.Add(log);
-        await context.SaveChangesAsync(cancellationToken);
+        return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Flushes all buffered processing logs to the database in a single batch.
+    /// </summary>
+    public async Task FlushAsync(CancellationToken cancellationToken = default)
+    {
+        if (_pendingLogs.IsEmpty)
+        {
+            return;
+        }
+
+        await _flushLock.WaitAsync(cancellationToken);
+        try
+        {
+            var batch = new List<RepositoryProcessingLog>();
+            while (_pendingLogs.TryDequeue(out var entry))
+            {
+                batch.Add(entry);
+            }
+
+            if (batch.Count == 0)
+            {
+                return;
+            }
+
+            using var scope = _scopeFactory.CreateScope();
+            var context = scope.ServiceProvider.GetRequiredService<IContext>();
+            context.RepositoryProcessingLogs.AddRange(batch);
+            await context.SaveChangesAsync(cancellationToken);
+        }
+        finally
+        {
+            _flushLock.Release();
+        }
+    }
+
+    private async Task FlushLoopAsync(CancellationToken cancellationToken)
+    {
+        using var timer = new PeriodicTimer(FlushInterval);
+        try
+        {
+            while (await timer.WaitForNextTickAsync(cancellationToken))
+            {
+                try
+                {
+                    await FlushAsync(cancellationToken);
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    break;
+                }
+                catch
+                {
+                    // Never crash background flush loop; next tick will continue draining
+                }
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Normal shutdown
+        }
+    }
+
+    public void Dispose()
+    {
+        _disposeCts.Cancel();
+        try
+        {
+            FlushAsync(CancellationToken.None).GetAwaiter().GetResult();
+        }
+        catch
+        {
+            // Best-effort final flush on dispose
+        }
+        _disposeCts.Dispose();
+        _flushLock.Dispose();
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await _disposeCts.CancelAsync();
+        try
+        {
+            await _flushLoopTask;
+        }
+        catch
+        {
+            // Ignore shutdown cancellation
+        }
+        try
+        {
+            await FlushAsync(CancellationToken.None);
+        }
+        catch
+        {
+            // Best-effort final flush on dispose
+        }
+        _disposeCts.Dispose();
+        _flushLock.Dispose();
     }
 
     /// <inheritdoc />
@@ -76,6 +185,9 @@ public class ProcessingLogService : IProcessingLogService
         string? beforeId = null,
         CancellationToken cancellationToken = default)
     {
+        // Flush buffered logs so callers always see up-to-date entries
+        await FlushAsync(cancellationToken);
+
         if (limit <= 0)
         {
             limit = 100;
@@ -310,6 +422,9 @@ public class ProcessingLogService : IProcessingLogService
     /// <inheritdoc />
     public async Task ClearLogsAsync(string repositoryId, CancellationToken cancellationToken = default)
     {
+        // Flush any buffered entries first so cleared logs don't reappear on the next batch tick
+        await FlushAsync(cancellationToken);
+
         using var scope = _scopeFactory.CreateScope();
         var context = scope.ServiceProvider.GetRequiredService<IContext>();
 

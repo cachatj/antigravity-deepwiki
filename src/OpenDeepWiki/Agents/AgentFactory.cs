@@ -5,6 +5,9 @@ using OpenAI;
 using OpenAI.Chat;
 using System;
 using System.ClientModel;
+using System.ClientModel.Primitives;
+using System.Collections.Concurrent;
+using System.Net.Http;
 
 #pragma warning disable OPENAI001
 
@@ -48,8 +51,12 @@ namespace OpenDeepWiki.Agents
         public string? Name { get; set; }
     }
 
-    public class AgentFactory(IOptions<AiRequestOptions> options, ILoggerFactory? loggerFactory = null)
+    public class AgentFactory(
+        IOptions<AiRequestOptions> options,
+        ILoggerFactory? loggerFactory = null,
+        IHttpClientFactory? httpClientFactory = null)
     {
+        public const string AiHttpClientName = "OpenDeepWiki.AiProvider";
         public const string DefaultOpenAiEndpoint = "https://api.openai.com/v1";
         public const string DefaultOpenAiModel = "gpt-4o";
         public const string DefaultAnthropicEndpoint = "https://api.anthropic.com/v1";
@@ -60,21 +67,50 @@ namespace OpenDeepWiki.Agents
         public const string DefaultGeminiEndpoint = "https://generativelanguage.googleapis.com/v1beta";
         public const string DefaultGeminiModel = "gemini-4-neon";
 
+        private static readonly ConcurrentDictionary<AiRequestType, HttpClient> SharedProviderClients = new();
+        private static readonly ConcurrentDictionary<string, Google.GenAI.Client> SharedGeminiClients =
+            new(StringComparer.Ordinal);
+
         private readonly AiRequestOptions? _options = options?.Value;
         private readonly ILoggerFactory? _loggerFactory = loggerFactory;
+        private readonly IHttpClientFactory? _httpClientFactory = httpClientFactory;
 
         /// <summary>
-        /// Creates an HttpClient with logging/interception capabilities.
+        /// Obtains a pooled HttpClient for the specified provider (via IHttpClientFactory when available,
+        /// or a long-lived per-provider SocketsHttpHandler pool otherwise) so TLS sessions and connections are reused.
         /// </summary>
-        private static HttpClient CreateHttpClient(ILoggerFactory? loggerFactory = null)
+        private static HttpClient GetOrCreateHttpClient(
+            AiRequestType requestType,
+            ILoggerFactory? loggerFactory = null,
+            IHttpClientFactory? httpClientFactory = null)
         {
-            var handler = new LoggingHttpHandler(loggerFactory?.CreateLogger<LoggingHttpHandler>());
-            // The per-request limit is enforced by OpenAIClientOptions.NetworkTimeout (see ResolveNetworkTimeout);
-            // HttpClient.Timeout would otherwise cap whole streamed responses, so leave it unbounded.
-            return new HttpClient(handler)
+            if (httpClientFactory != null)
             {
-                Timeout = System.Threading.Timeout.InfiniteTimeSpan
-            };
+                return httpClientFactory.CreateClient(AiHttpClientName);
+            }
+
+            return SharedProviderClients.GetOrAdd(requestType, _ =>
+            {
+                var socketsHandler = new SocketsHttpHandler
+                {
+                    PooledConnectionLifetime = TimeSpan.FromMinutes(10),
+                    PooledConnectionIdleTimeout = TimeSpan.FromMinutes(2)
+                };
+                var handler = new LoggingHttpHandler(
+                    socketsHandler,
+                    loggerFactory?.CreateLogger<LoggingHttpHandler>());
+                // The per-request limit is enforced by OpenAIClientOptions.NetworkTimeout (see ResolveNetworkTimeout);
+                // HttpClient.Timeout would otherwise cap whole streamed responses, so leave it unbounded.
+                return new HttpClient(handler)
+                {
+                    Timeout = System.Threading.Timeout.InfiniteTimeSpan
+                };
+            });
+        }
+
+        private static Google.GenAI.Client GetOrCreateGeminiClient(string apiKey)
+        {
+            return SharedGeminiClients.GetOrAdd(apiKey, key => new Google.GenAI.Client(apiKey: key));
         }
 
         /// <summary>
@@ -139,18 +175,20 @@ namespace OpenDeepWiki.Agents
         public static IChatClient CreateChatClientInternal(
             string model,
             AiRequestOptions options,
-            ILoggerFactory? loggerFactory = null)
+            ILoggerFactory? loggerFactory = null,
+            IHttpClientFactory? httpClientFactory = null)
         {
             var option = ResolveOptions(options, true);
-            var httpClient = CreateHttpClient(loggerFactory);
             var requestType = option.RequestType ?? AiRequestType.OpenAI;
 
             if (requestType == AiRequestType.Gemini)
             {
                 var modelToUse = ResolveModel(model, AiRequestType.Gemini);
-                var geminiClient = new Google.GenAI.Client(apiKey: option.ApiKey ?? string.Empty);
+                var geminiClient = GetOrCreateGeminiClient(option.ApiKey ?? string.Empty);
                 return new GeminiChatClient(geminiClient, modelToUse, loggerFactory?.CreateLogger<GeminiChatClient>());
             }
+
+            var httpClient = GetOrCreateHttpClient(requestType, loggerFactory, httpClientFactory);
 
             if (requestType == AiRequestType.LMStudio)
             {
@@ -164,7 +202,10 @@ namespace OpenDeepWiki.Agents
                 {
                     Endpoint = new Uri(endpoint),
                     NetworkTimeout = ResolveNetworkTimeout(AiRequestType.LMStudio),
-                    Transport = new System.ClientModel.Primitives.HttpClientPipelineTransport(httpClient)
+                    // Disable hidden SDK-level retries (default: 3) so a 15m timeout doesn't stall for 60m;
+                    // LoggingHttpHandler and WikiGenerator already manage retries with backoff and logging.
+                    RetryPolicy = new ClientRetryPolicy(maxRetries: 0),
+                    Transport = new HttpClientPipelineTransport(httpClient)
                 };
 
                 var lmStudioClient = new OpenAIClient(
@@ -183,7 +224,8 @@ namespace OpenDeepWiki.Agents
                 {
                     Endpoint = new Uri(option.Endpoint ?? DefaultOpenAiEndpoint),
                     NetworkTimeout = ResolveNetworkTimeout(requestType),
-                    Transport = new System.ClientModel.Primitives.HttpClientPipelineTransport(httpClient)
+                    RetryPolicy = new ClientRetryPolicy(maxRetries: 0),
+                    Transport = new HttpClientPipelineTransport(httpClient)
                 };
 
                 var openAiClient = new OpenAIClient(
@@ -198,7 +240,8 @@ namespace OpenDeepWiki.Agents
             {
                 Endpoint = new Uri(option.Endpoint ?? DefaultOpenAiEndpoint),
                 NetworkTimeout = ResolveNetworkTimeout(requestType),
-                Transport = new System.ClientModel.Primitives.HttpClientPipelineTransport(httpClient)
+                RetryPolicy = new ClientRetryPolicy(maxRetries: 0),
+                Transport = new HttpClientPipelineTransport(httpClient)
             };
 
             var fallbackClient = new OpenAIClient(
@@ -329,7 +372,7 @@ namespace OpenDeepWiki.Agents
             runOptions.ChatOptions ??= new ChatOptions();
             runOptions.ChatOptions.Tools = tools;
             runOptions.ChatOptions.ToolMode = ChatToolMode.Auto;
-            var client = CreateChatClientInternal(model, option, _loggerFactory);
+            var client = CreateChatClientInternal(model, option, _loggerFactory, _httpClientFactory);
 
             return (client, tools);
         }
@@ -347,7 +390,7 @@ namespace OpenDeepWiki.Agents
             AiRequestOptions? requestOptions = null)
         {
             var option = ResolveOptions(requestOptions ?? _options, true);
-            return CreateChatClientInternal(model, option, _loggerFactory);
+            return CreateChatClientInternal(model, option, _loggerFactory, _httpClientFactory);
         }
     }
 }

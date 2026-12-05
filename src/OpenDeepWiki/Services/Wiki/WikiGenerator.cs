@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using AIDotNet.Toon;
 using Microsoft.EntityFrameworkCore;
@@ -288,9 +289,8 @@ Entry Points: {string.Join(", ", repoContext.EntryPoints.Take(5))}
 
 Execute the workflow now. Read entry point files to understand the architecture, then generate a comprehensive catalog in {branchLanguage.LanguageCode}.";
 
-            // Gemini occasionally returns an empty turn (no text, no tool call). An empty catalog
-            // makes the whole run a silent no-op, so verify and retry a few times.
-            const int maxCatalogAttempts = 3;
+            // Gemini occasionally returns an empty turn (no text, no tool call). Allow 1 retry on empty catalog.
+            const int maxCatalogAttempts = 2;
             string writtenCatalog = string.Empty;
             for (var catalogAttempt = 1; catalogAttempt <= maxCatalogAttempts; catalogAttempt++)
             {
@@ -369,6 +369,33 @@ You MUST call the WriteCatalog tool with the complete catalog JSON. Do not finis
     }
 
 
+    /// <summary>
+    /// Resolves effective parallelism for document generation.
+    /// Local LM Studio servers share a single KV prefix cache and queue concurrent requests,
+    /// so interleaving multiple multi-turn pages evicts prefix caches and causes timeouts.
+    /// Auto-caps parallelism to 1 for LM Studio unless overridden via LMSTUDIO_PARALLEL_COUNT.
+    /// </summary>
+    public static int ResolveDocumentParallelism(WikiGeneratorOptions options)
+    {
+        var configured = Math.Max(1, options.ParallelCount);
+        var resolvedRequestType = AgentFactory.ResolveOptions(
+            options.GetContentRequestOptions(),
+            allowEnvironmentFallback: true).RequestType;
+
+        if (resolvedRequestType == AiRequestType.LMStudio)
+        {
+            var overrideEnv = Environment.GetEnvironmentVariable("LMSTUDIO_PARALLEL_COUNT");
+            if (!string.IsNullOrEmpty(overrideEnv) && int.TryParse(overrideEnv, out var lmCount) && lmCount > 0)
+            {
+                return lmCount;
+            }
+
+            return 1;
+        }
+
+        return configured;
+    }
+
     /// <inheritdoc />
     public async Task GenerateDocumentsAsync(
         RepositoryWorkspace workspace,
@@ -392,14 +419,17 @@ You MUST call the WriteCatalog tool with the complete catalog JSON. Do not finis
         var catalogJson = await catalogStorage.GetCatalogJsonAsync(cancellationToken);
         var catalogItems = GetAllCatalogPaths(catalogJson);
 
-        var parallelCount = _options.ParallelCount;
+        var parallelCount = ResolveDocumentParallelism(_options);
+        var parallelismNote = parallelCount != _options.ParallelCount
+            ? $"{parallelCount} (auto-capped from {_options.ParallelCount} for LM Studio KV cache efficiency)"
+            : parallelCount.ToString();
         _logger.LogInformation(
             "Found {Count} catalog items to generate content for. Repository: {Org}/{Repo}, ParallelCount: {ParallelCount}",
-            catalogItems.Count, workspace.Organization, workspace.RepositoryName, parallelCount);
+            catalogItems.Count, workspace.Organization, workspace.RepositoryName, parallelismNote);
 
         await LogProcessingAsync(
             ProcessingStep.Content,
-            $"Found {catalogItems.Count} documents to generate (parallelism: {parallelCount}, maxRetries: {_options.PageRetries}, timeout: {_options.DocumentGenerationTimeoutMinutes}m)",
+            $"Found {catalogItems.Count} documents to generate (parallelism: {parallelismNote}, maxRetries: {_options.PageRetries}, timeout: {_options.DocumentGenerationTimeoutMinutes}m)",
             cancellationToken);
 
         if (catalogItems.Count == 0)
@@ -713,86 +743,133 @@ You MUST call the WriteCatalog tool with the complete catalog JSON. Do not finis
 
         try
         {
-            var prompt = await _promptPlugin.LoadPromptAsync(
-                "incremental-updater",
-                new Dictionary<string, string>
-                {
-                    ["repository_name"] = $"{workspace.Organization}/{workspace.RepositoryName}",
-                    ["language"] = branchLanguage.LanguageCode,
-                    ["previous_commit"] = workspace.PreviousCommitId ?? "initial",
-                    ["current_commit"] = workspace.CommitId,
-                    ["changed_files"] = string.Join("\n", changedFiles.Select(f => $"- {f}"))
-                },
-                cancellationToken);
+            // Drive incremental updates from DocFile.SourceFiles: only regenerate pages whose recorded sources changed.
+            var catalogDocs = await (
+                from catalog in _context.DocCatalogs.AsNoTracking()
+                join doc in _context.DocFiles.AsNoTracking() on catalog.DocFileId equals doc.Id
+                where catalog.BranchLanguageId == branchLanguage.Id &&
+                      !catalog.IsDeleted &&
+                      !doc.IsDeleted
+                orderby catalog.Order
+                select new { catalog.Path, catalog.Title, doc.SourceFiles }
+            ).ToListAsync(cancellationToken);
 
-            _logger.LogDebug("Initializing tools for incremental update");
-            var gitTool = new GitTool(workspace.WorkingDirectory);
-            var catalogStorage = new CatalogStorage(_context, branchLanguage.Id);
-            var catalogTool = new CatalogTool(catalogStorage);
+            var affectedItems = FindAffectedCatalogItems(
+                catalogDocs.Select(d => (d.Path, d.Title, (string?)d.SourceFiles)),
+                changedFiles);
 
-            var tools = gitTool.GetTools()
-                .Concat(catalogTool.GetTools())
-                .ToArray();
+            if (affectedItems.Count == 0)
+            {
+                stopwatch.Stop();
+                _logger.LogInformation(
+                    "No wiki pages reference changed files ({Count} changed, {TotalPages} pages checked); skipping incremental regeneration.",
+                    changedFiles.Length, catalogDocs.Count);
 
-            var userMessage = $@"Please analyze code changes in repository {workspace.Organization}/{workspace.RepositoryName} and update relevant Wiki documentation.
+                await LogProcessingAsync(
+                    ProcessingStep.Content,
+                    $"[Skipped] [incremental] No wiki pages reference the {changedFiles.Length} changed file(s) ({catalogDocs.Count} page(s) checked); skipping regeneration",
+                    cancellationToken);
+                return;
+            }
 
-## Change Information
-
-- Changed Files Count: {changedFiles.Length}
-
-## Task Requirements
-
-1. **Analyze Change Impact**
-   - Read changed files to understand modifications
-   - Evaluate change types: API changes, configuration changes, new features, bug fixes, refactoring, etc.
-   - Determine which documents need updating
-
-2. **Update Strategy**
-   - High Priority: Breaking API changes, new features → Must update immediately
-   - Medium Priority: Behavior modifications, config changes → Update affected sections
-   - Low Priority: Bug fixes, internal refactoring → Usually no documentation update needed
-
-3. **Execute Updates**
-   - Use ReadCatalog to get current catalog structure
-   - Use ReadDoc to read documents that need updating
-   - For minor changes, use EditDoc for precise replacements
-   - For major changes, use WriteDoc to rewrite entire document
-   - If new catalog items needed, use EditCatalog or WriteCatalog
-
-4. **Quality Requirements**
-   - Ensure code examples match current implementation
-   - Maintain documentation language as {branchLanguage.LanguageCode}
-   - Update API signatures, configuration options, usage examples, etc.
-
-## Execution Steps
-
-1. Read changed files and analyze change content
-2. Read current catalog structure to identify affected documents
-3. Read content of affected documents
-4. Execute necessary document updates
-5. Verify updates are complete
-
-Please start executing the task.";
-
-            await ExecuteAgentWithRetryAsync(
-                _options.ContentModel,
-                _options.GetContentRequestOptions(),
-                prompt,
-                userMessage,
-                tools,
-                "IncrementalUpdate",
-                ProcessingStep.Content,
-                cancellationToken,
-                contextLabel: "incremental");
-
-            stopwatch.Stop();
+            var parallelCount = ResolveDocumentParallelism(_options);
+            var maxPageAttempts = 1 + Math.Max(0, _options.PageRetries);
             _logger.LogInformation(
-                "Incremental update completed successfully. Repository: {Org}/{Repo}, Language: {Language}, Duration: {Duration}ms",
-                workspace.Organization, workspace.RepositoryName, branchLanguage.LanguageCode, stopwatch.ElapsedMilliseconds);
+                "Incremental update matched {AffectedCount}/{TotalCount} pages via DocFile.SourceFiles (parallelism: {ParallelCount}).",
+                affectedItems.Count, catalogDocs.Count, parallelCount);
 
             await LogProcessingAsync(
                 ProcessingStep.Content,
-                $"Incremental wiki update completed ({branchLanguage.LanguageCode}) for {changedFiles.Length} changed file(s) in {ProcessingLogFormatter.FormatDuration(stopwatch.Elapsed)}",
+                $"Found {affectedItems.Count} documents to generate (incremental: {affectedItems.Count}/{catalogDocs.Count} affected pages, parallelism: {parallelCount})",
+                cancellationToken);
+
+            var successCount = 0;
+            var failCount = 0;
+            var completedCount = 0;
+
+            var parallelOptions = new ParallelOptions
+            {
+                MaxDegreeOfParallelism = parallelCount,
+                CancellationToken = cancellationToken
+            };
+
+            await Parallel.ForEachAsync(affectedItems, parallelOptions, async (item, ct) =>
+            {
+                var docLabel = ProcessingLogFormatter.FormatDocLabel(item.Title, item.Path);
+                var pageStopwatch = Stopwatch.StartNew();
+                var succeeded = false;
+
+                for (var attempt = 1; attempt <= maxPageAttempts; attempt++)
+                {
+                    ct.ThrowIfCancellationRequested();
+                    var generationTimeout = TimeSpan.FromMinutes(_options.DocumentGenerationTimeoutMinutes);
+                    using var timeoutCts = new CancellationTokenSource(generationTimeout);
+                    using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(ct, timeoutCts.Token);
+
+                    try
+                    {
+                        var stats = await GenerateDocumentContentAsync(
+                            workspace,
+                            branchLanguage,
+                            item.Path,
+                            item.Title,
+                            linkedCts.Token);
+
+                        Interlocked.Increment(ref successCount);
+                        var done = Interlocked.Increment(ref completedCount);
+                        succeeded = true;
+
+                        await LogProcessingAsync(
+                            ProcessingStep.Content,
+                            $"Document completed ({done}/{affectedItems.Count}): {docLabel} in {ProcessingLogFormatter.FormatDuration(pageStopwatch.Elapsed)} ({ProcessingLogFormatter.FormatContentSize(stats.ContentLength)}, {stats.SourceFileCount} source files)",
+                            ct);
+                        break;
+                    }
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex) when (attempt < maxPageAttempts && IsTransientException(ex))
+                    {
+                        var delayMs = (int)Math.Min(
+                            _options.PageRetryBaseDelayMs * Math.Pow(2, attempt - 1) + Random.Shared.Next(0, 500),
+                            30_000);
+                        await LogProcessingAsync(
+                            ProcessingStep.Content,
+                            $"[Retry] [{item.Path}] Incremental page regeneration failed for {docLabel} (attempt {attempt}/{maxPageAttempts}); retrying in {ProcessingLogFormatter.FormatDuration(TimeSpan.FromMilliseconds(delayMs))} - {ProcessingLogFormatter.FormatExceptionSummary(ex)}",
+                            ct);
+                        await Task.Delay(delayMs, ct);
+                    }
+                    catch (Exception ex)
+                    {
+                        Interlocked.Increment(ref failCount);
+                        var done = Interlocked.Increment(ref completedCount);
+                        _logger.LogError(ex,
+                            "Incremental page regeneration failed. Path: {Path}, Title: {Title}",
+                            item.Path, item.Title);
+                        await LogProcessingAsync(
+                            ProcessingStep.Content,
+                            $"Document failed ({done}/{affectedItems.Count}): {docLabel} - {ProcessingLogFormatter.FormatExceptionSummary(ex)}",
+                            ct);
+                        break;
+                    }
+                }
+
+                if (!succeeded && !ct.IsCancellationRequested)
+                {
+                    _logger.LogWarning("Incremental update did not succeed for page {Path}", item.Path);
+                }
+            });
+
+            stopwatch.Stop();
+            _logger.LogInformation(
+                "Incremental update completed. Repository: {Org}/{Repo}, Language: {Language}, Updated: {Success}, Failed: {Failed}, Duration: {Duration}ms",
+                workspace.Organization, workspace.RepositoryName, branchLanguage.LanguageCode,
+                successCount, failCount, stopwatch.ElapsedMilliseconds);
+
+            await LogProcessingAsync(
+                ProcessingStep.Content,
+                $"Incremental wiki update completed ({branchLanguage.LanguageCode}): {successCount} succeeded, {failCount} failed out of {affectedItems.Count} affected page(s) in {ProcessingLogFormatter.FormatDuration(stopwatch.Elapsed)}",
                 cancellationToken);
         }
         catch (Exception ex)
@@ -807,6 +884,40 @@ Please start executing the task.";
                 cancellationToken);
             throw;
         }
+    }
+
+    /// <summary>
+    /// Identifies catalog pages whose recorded <see cref="DocFile.SourceFiles"/> intersect with <paramref name="changedFiles"/>.
+    /// </summary>
+    public static List<(string Path, string Title)> FindAffectedCatalogItems(
+        IEnumerable<(string Path, string Title, string? SourceFilesJson)> catalogDocs,
+        IEnumerable<string> changedFiles)
+    {
+        static string NormalizeRepoPath(string path) =>
+            path.Trim().Replace('\\', '/').TrimStart('.').TrimStart('/');
+
+        var changedSet = new HashSet<string>(
+            changedFiles
+                .Where(f => !string.IsNullOrWhiteSpace(f))
+                .Select(NormalizeRepoPath),
+            StringComparer.OrdinalIgnoreCase);
+
+        var affected = new List<(string Path, string Title)>();
+        if (changedSet.Count == 0)
+        {
+            return affected;
+        }
+
+        foreach (var doc in catalogDocs)
+        {
+            var sources = ParseSourceFilesJson(doc.SourceFilesJson);
+            if (sources.Any(s => changedSet.Contains(NormalizeRepoPath(s))))
+            {
+                affected.Add((doc.Path, doc.Title));
+            }
+        }
+
+        return affected;
     }
 
     /// <summary>
@@ -855,142 +966,86 @@ Please start executing the task.";
                     cancellationToken);
             }
 
+            // Preload catalog-declared source files (or previously recorded DocFile.SourceFiles on regeneration)
+            // up to ~60k tokens (~240k chars) directly into the prompt so the agent needs far fewer round-trips.
+            var sourceHints = await ResolveSourceHintsAsync(context, branchLanguage.Id, catalogPath, cancellationToken);
+            var (preloadedContent, preloadedCount) = sourceHints.Count > 0
+                ? await gitTool.PreloadFilesAsync(sourceHints, maxTotalChars: 240_000, cancellationToken: cancellationToken)
+                : (string.Empty, 0);
+
+            if (preloadedCount > 0)
+            {
+                _logger.LogDebug(
+                    "Preloaded {Count} source file(s) ({Chars} chars) into prompt for {Path}",
+                    preloadedCount, preloadedContent.Length, catalogPath);
+            }
+
             var tools = await BuildToolsAsync(
                 gitTool.GetTools().Concat(docTool.GetTools()),
                 cancellationToken);
 
-            var userMessage = $@"Please generate Wiki document content for catalog item ""{catalogTitle}"" (path: {catalogPath}).
+            var preloadedSection = preloadedCount > 0
+                ? $@"
 
-## Repository Information
+## Preloaded Source Files ({preloadedCount} files)
+The key source files for this page are already loaded below — do NOT re-read them unless you need truncated lines. Use `ReadFiles` (batch), `ReadFile`, or `Grep` only if you need additional files.
+
+{preloadedContent}"
+                : string.Empty;
+
+            var userMessage = $@"Generate the Wiki document for catalog item ""{catalogTitle}"" (path: `{catalogPath}`).
+
+## Runtime Context
 
 - Repository: {workspace.Organization}/{workspace.RepositoryName}
 - Git URL: {workspace.GitUrl}
 - Branch: {workspace.BranchName}
 - File Reference Base URL: {gitBaseUrl}
 - Target Language: {branchLanguage.LanguageCode}
+- Catalog Path: {catalogPath}
+- Catalog Title: {catalogTitle}
 
-## Task Requirements
+Follow the system instructions: inspect any additional source files needed with `ReadFiles` (preferred for multiple files), `ReadFile`, `ListFiles`, or `Grep`.
+When ready, **output the complete Markdown document directly as your final response** (you do not need to call `WriteDoc` — your final Markdown response will be saved automatically; calling `WriteDoc` also works).{preloadedSection}";
 
-1. **Gather Source Material**
-   - Use ListFiles to find source files related to ""{catalogTitle}""
-   - Read key implementation files and configuration files
-   - Read interface definitions only when they are directly used or necessary for this document (skip unused/irrelevant interfaces)
-   - Use Grep to search for related classes, functions, API endpoints
+            var finalAnswer = await ExecuteAgentWithRetryAsync(
+                _options.ContentModel,
+                _options.GetContentRequestOptions(),
+                prompt,
+                userMessage,
+                tools,
+                $"DocumentContent:{catalogPath}",
+                ProcessingStep.Content,
+                cancellationToken,
+                contextLabel: catalogPath,
+                documentPath: catalogPath,
+                preferFinalAnswer: true);
 
-2. **Document Structure** (Must Include)
-   - Title (H1): Must match catalog title
-   - Overview: Explain purpose and use cases
-   - Architecture Diagram: Use Mermaid to illustrate component relationships, data flow, or system architecture
-   - Main Content: Detailed explanation of implementation, architecture, or usage
-   - Usage Examples: Code examples extracted from actual source code
-   - Configuration Options (if applicable): List options in table format
-   - API Reference (if applicable): Method signatures, parameters, return values
-   - Related Links: Links to related documentation and source files
-
-3. **File Reference Links** (IMPORTANT)
-   - When referencing source files, use the full URL format: {gitBaseUrl}/<file_path>
-   - Example: [{gitBaseUrl}/src/Example.cs]({gitBaseUrl}/src/Example.cs)
-   - For specific line references: {gitBaseUrl}/<file_path>#L<line_number>
-   - Always provide clickable links to source files mentioned in the document
-
-4. **Mermaid Diagram Requirements** (IMPORTANT)
-   - Include at least one architecture or flow diagram using Mermaid
-   - Use appropriate diagram types:
-     * `flowchart TD` or `flowchart LR` for process flows and component relationships
-     * `classDiagram` for class structures and inheritance
-     * `sequenceDiagram` for interaction sequences
-     * `erDiagram` for data models and relationships
-     * `stateDiagram-v2` for state machines
-   - Mermaid syntax rules:
-     * Node IDs must not contain special characters (use letters, numbers, underscores only)
-     * Use quotes for labels with special characters: `A[""Label with (parentheses)""]`
-     * Escape special characters in labels properly
-     * Keep diagrams focused and readable (max 15-20 nodes per diagram)
-     * Use subgraph for grouping related components
-   - Example valid Mermaid syntax:
-     ```mermaid
-     flowchart TD
-         subgraph Core[""Core Components""]
-             A[Service Layer] --> B[Repository]
-             B --> C[(Database)]
-         end
-         D[API Controller] --> A
-     ```
-
-5. **Content Quality Requirements**
-   - All information must be based on actual source code, do not fabricate
-   - Code examples must be extracted from repository with syntax highlighting
-   - Explain design intent (WHY), not just description (WHAT)
-   - Write document content in {branchLanguage.LanguageCode} language
-   - Keep code identifiers in original form, do not translate
-
-6. **Output Requirements**
-   - Use WriteDoc tool to write the document
-   - Source files are automatically tracked from files you read
-
-## Execution Steps
-
-1. Analyze catalog title to determine document scope
-2. Use ListFiles and Grep to find related source files
-3. Read key files, extract information and code examples
-4. Design appropriate Mermaid diagrams to illustrate architecture/flow
-5. Organize content following document structure template
-6. Ensure all file references use the correct URL format with branch
-7. Call WriteDoc(content) to write document
-
-Please start executing the task.";
-
-            // The model sometimes ends a turn claiming success without ever calling WriteDoc
-            // (or after WriteDoc returned an error). Verify the document exists and retry if not.
-            const int maxWriteAttempts = 3;
-            for (var writeAttempt = 1; writeAttempt <= maxWriteAttempts; writeAttempt++)
+            if (!docTool.HasWritten)
             {
-                var attemptMessage = writeAttempt == 1
-                    ? userMessage
-                    : userMessage + $@"
-
-<system-remind>
-YOUR PREVIOUS ATTEMPT ({writeAttempt - 1}) ENDED WITHOUT A SAVED DOCUMENT. No document exists for this catalog item.
-You MUST call the WriteDoc tool with the complete Markdown content. Do not finish until WriteDoc returns SUCCESS.
-</system-remind>";
-
-                await ExecuteAgentWithRetryAsync(
-                    _options.ContentModel,
-                    _options.GetContentRequestOptions(),
-                    prompt,
-                    attemptMessage,
-                    tools,
-                    $"DocumentContent:{catalogPath}",
-                    ProcessingStep.Content,
-                    cancellationToken,
-                    contextLabel: catalogPath,
-                    documentPath: catalogPath);
-
-                if (await docTool.ExistsAsync(cancellationToken))
+                var extractedMarkdown = ExtractFinalMarkdownDocument(finalAnswer);
+                if (!string.IsNullOrWhiteSpace(extractedMarkdown))
                 {
-                    break;
-                }
+                    var writeResult = await docTool.WriteAsync(extractedMarkdown, cancellationToken);
+                    if (writeResult.StartsWith("ERROR:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new InvalidOperationException(
+                            $"Failed to save final Markdown response for '{catalogPath}': {writeResult}");
+                    }
 
-                _logger.LogWarning(
-                    "Agent finished without writing a document. Path: {Path}, Title: {Title}, Attempt: {Attempt}/{Max}",
-                    catalogPath, catalogTitle, writeAttempt, maxWriteAttempts);
-
-                if (writeAttempt < maxWriteAttempts)
-                {
-                    await LogProcessingAsync(
-                        ProcessingStep.Content,
-                        $"[Recreate] [{catalogPath}] Document missing after attempt {writeAttempt}/{maxWriteAttempts} for {docLabel}: agent finished without calling WriteDoc; retrying with save reminder",
-                        cancellationToken);
+                    _logger.LogInformation(
+                        "Saved document '{Path}' directly from model's final text response ({Length} chars).",
+                        catalogPath, extractedMarkdown.Length);
                 }
                 else
                 {
                     await LogProcessingAsync(
                         ProcessingStep.Content,
-                        $"[Error] [{catalogPath}] Document not saved after {maxWriteAttempts} attempts for {docLabel}: agent never called WriteDoc",
+                        $"[Error] [{catalogPath}] Document not saved for {docLabel}: agent neither called WriteDoc nor produced a Markdown document",
                         cancellationToken);
 
                     throw new InvalidOperationException(
-                        $"Agent completed {maxWriteAttempts} attempts without writing document '{catalogPath}' via WriteDoc");
+                        $"Agent completed without writing document '{catalogPath}' via WriteDoc or final Markdown response");
                 }
             }
 
@@ -1064,9 +1119,111 @@ You MUST call the WriteDoc tool with the complete Markdown content. Do not finis
     }
 
     /// <summary>
-    /// Executes an AI agent with retry logic using exponential backoff.
+    /// Resolves source file hints for preloading into a page prompt:
+    /// prefers catalog-emitted sources, falling back to previously recorded DocFile.SourceFiles on regeneration.
     /// </summary>
-    private async Task ExecuteAgentWithRetryAsync(
+    private static async Task<IReadOnlyList<string>> ResolveSourceHintsAsync(
+        IContext context,
+        string branchLanguageId,
+        string catalogPath,
+        CancellationToken cancellationToken)
+    {
+        var cached = CatalogStorage.GetCachedSources(branchLanguageId, catalogPath);
+        if (cached.Count > 0)
+        {
+            return cached;
+        }
+
+        var catalog = await context.DocCatalogs
+            .AsNoTracking()
+            .FirstOrDefaultAsync(c => c.BranchLanguageId == branchLanguageId &&
+                                      c.Path == catalogPath &&
+                                      !c.IsDeleted, cancellationToken);
+
+        if (catalog == null || string.IsNullOrEmpty(catalog.DocFileId))
+        {
+            return Array.Empty<string>();
+        }
+
+        var sourceFilesJson = await context.DocFiles
+            .AsNoTracking()
+            .Where(d => d.Id == catalog.DocFileId && !d.IsDeleted)
+            .Select(d => d.SourceFiles)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        return ParseSourceFilesJson(sourceFilesJson);
+    }
+
+    /// <summary>
+    /// Parses a serialized JSON array of source file paths from <see cref="DocFile.SourceFiles"/>.
+    /// </summary>
+    public static List<string> ParseSourceFilesJson(string? sourceFilesJson)
+    {
+        if (string.IsNullOrWhiteSpace(sourceFilesJson))
+        {
+            return new List<string>();
+        }
+
+        try
+        {
+            var parsed = JsonSerializer.Deserialize<List<string>>(sourceFilesJson);
+            return parsed?
+                .Where(s => !string.IsNullOrWhiteSpace(s))
+                .Select(s => s.Trim())
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList() ?? new List<string>();
+        }
+        catch (JsonException)
+        {
+            return new List<string>();
+        }
+    }
+
+    /// <summary>
+    /// Extracts a clean Markdown document from the model's final assistant text response.
+    /// Strips &lt;think&gt; blocks and optional outer ```markdown fences, and rejects short non-document chatter.
+    /// </summary>
+    public static string? ExtractFinalMarkdownDocument(string? rawResponse)
+    {
+        if (string.IsNullOrWhiteSpace(rawResponse))
+        {
+            return null;
+        }
+
+        var cleaned = RemoveThinkTags(rawResponse).Trim();
+        if (string.IsNullOrWhiteSpace(cleaned))
+        {
+            return null;
+        }
+
+        // Unwrap a single outer ```markdown ... ``` or ```md ... ``` code fence if present
+        if (cleaned.StartsWith("```", StringComparison.Ordinal))
+        {
+            var firstNewLine = cleaned.IndexOf('\n');
+            if (firstNewLine > 0 && cleaned.EndsWith("```", StringComparison.Ordinal))
+            {
+                var header = cleaned[3..firstNewLine].Trim().ToLowerInvariant();
+                if (header is "" or "markdown" or "md")
+                {
+                    cleaned = cleaned[(firstNewLine + 1)..^3].Trim();
+                }
+            }
+        }
+
+        // Reject trivial one-liners or refusals that are clearly not a wiki page
+        if (cleaned.Length < 100 || (!cleaned.Contains('#') && !cleaned.Contains('\n')))
+        {
+            return null;
+        }
+
+        return cleaned;
+    }
+
+    /// <summary>
+    /// Executes an AI agent with retry logic using exponential backoff.
+    /// Returns the model's final assistant turn text (after the last tool call).
+    /// </summary>
+    private async Task<string> ExecuteAgentWithRetryAsync(
         string model,
         AiRequestOptions requestOptions,
         string systemPrompt,
@@ -1076,7 +1233,8 @@ You MUST call the WriteDoc tool with the complete Markdown content. Do not finis
         ProcessingStep step,
         CancellationToken cancellationToken,
         string? contextLabel = null,
-        string? documentPath = null)
+        string? documentPath = null,
+        bool preferFinalAnswer = false)
     {
         var retryCount = 0;
         Exception? lastException = null;
@@ -1099,9 +1257,8 @@ You MUST call the WriteDoc tool with the complete Markdown content. Do not finis
                     "AI agent attempt {Attempt}/{MaxAttempts}. Operation: {Operation}, Model: {Model}",
                     retryCount + 1, _options.MaxRetryAttempts, operationName, model);
 
-                // Use streaming response for real-time output
-                var contentBuilder = new StringBuilder();
-                var aiLogBuffer = new StringBuilder();
+                // Use streaming response; capture final assistant turn text without spamming console/DB logs per token
+                var finalTurnBuilder = new StringBuilder();
                 UsageDetails? usageDetails = null;
                 var inputTokens = 0;
                 var outputTokens = 0;
@@ -1111,6 +1268,10 @@ You MUST call the WriteDoc tool with the complete Markdown content. Do not finis
                 var runOptions = new AgentRunOptions
                 {
                     MaxRoundTrips = _options.MaxToolRoundTrips,
+                    BudgetExhaustedReminder = preferFinalAnswer
+                        ? "TOOL BUDGET EXHAUSTED: you have used all available tool round-trips for research. " +
+                          "Do NOT call any more tools. Output the complete final Markdown document NOW directly in your response using the information you already have."
+                        : new AgentRunOptions().BudgetExhaustedReminder,
                     ChatOptions = new ChatOptions()
                     {
                         ToolMode = ChatToolMode.Auto,
@@ -1120,14 +1281,16 @@ You MUST call the WriteDoc tool with the complete Markdown content. Do not finis
                     OnToolInvokingAsync = async (evt, ct) =>
                     {
                         toolCallCount++;
+                        // Reset final-turn text whenever a tool call occurs so intermediate narration
+                        // is not mistaken for the final document response.
+                        finalTurnBuilder.Clear();
+
                         var formattedCall = ProcessingLogFormatter.FormatToolCall(
                             evt.ToolName,
                             evt.Arguments,
                             contextLabel,
                             documentPath);
 
-                        Console.WriteLine();
-                        Console.Write($"Call Function: {formattedCall}");
                         _logger.LogDebug(
                             "Tool call #{CallNumber} (round {Round}): {FormattedCall}. Operation: {Operation}",
                             evt.CallIndex, evt.RoundTrip, formattedCall, operationName);
@@ -1184,6 +1347,26 @@ You MUST call the WriteDoc tool with the complete Markdown content. Do not finis
                     runOptions,
                     requestOptions);
 
+                var systemRemind = preferFinalAnswer
+                    ? """
+                      <system-remind>
+                      IMPORTANT REMINDERS:
+                      1. Use `ReadFiles` (batch), `ReadFile`, `ListFiles`, and `Grep` only for files not already preloaded in the prompt.
+                      2. All content must be based on actual source code from the repository. Do NOT fabricate or assume.
+                      3. Output the complete Markdown document directly as your final response (it will be saved automatically; calling WriteDoc also works).
+                      </system-remind>
+                      """
+                    : """
+                      <system-remind>
+                      IMPORTANT REMINDERS:
+                      1. You MUST use the provided tools to complete the task. Do not just describe what you would do.
+                      2. All content must be based on actual source code from the repository. Do NOT fabricate or assume.
+                      3. After completing all tool calls, provide a brief summary of what was accomplished.
+                      4. If you encounter errors, retry with adjusted parameters or report the issue.
+                      5. Do NOT output the full document content in your response - write it using the tools instead.
+                      </system-remind>
+                      """;
+
                 // Build the conversation with system prompt and user message
                 var messages = new List<ChatMessage>
                 {
@@ -1191,16 +1374,7 @@ You MUST call the WriteDoc tool with the complete Markdown content. Do not finis
                     new(ChatRole.User, new List<AIContent>()
                     {
                         new TextContent(userMessage),
-                        new TextContent("""
-                                        <system-remind>
-                                        IMPORTANT REMINDERS:
-                                        1. You MUST use the provided tools to complete the task. Do not just describe what you would do.
-                                        2. All content must be based on actual source code from the repository. Do NOT fabricate or assume.
-                                        3. After completing all tool calls, provide a brief summary of what was accomplished.
-                                        4. If you encounter errors, retry with adjusted parameters or report the issue.
-                                        5. Do NOT output the full document content in your response - write it using the tools instead.
-                                        </system-remind>
-                                        """)
+                        new TextContent(systemRemind)
                     })
                 };
 
@@ -1208,26 +1382,9 @@ You MUST call the WriteDoc tool with the complete Markdown content. Do not finis
 
                 await foreach (var update in AgentRunner.RunStreamingAsync(chatClient, messages, runOptions, cancellationToken))
                 {
-                    // Print streaming content
                     if (!string.IsNullOrEmpty(update.Text))
                     {
-                        Console.Write(update.Text);
-                        contentBuilder.Append(update.Text);
-                        aiLogBuffer.Append(update.Text);
-
-                        // Log buffered AI status output as readable single-line snippets (excluding raw <think> content)
-                        if (aiLogBuffer.Length >= 240 ||
-                            (aiLogBuffer.Length >= 80 && update.Text.Contains('\n')))
-                        {
-                            var snippet = ProcessingLogFormatter.SanitizeSingleLine(
-                                RemoveThinkTags(aiLogBuffer.ToString()),
-                                200);
-                            aiLogBuffer.Clear();
-                            if (!string.IsNullOrEmpty(snippet))
-                            {
-                                await LogProcessingAsync(step, $"{contextPrefix}{snippet}", true, null, cancellationToken);
-                            }
-                        }
+                        finalTurnBuilder.Append(update.Text);
                     }
 
                     // Track token usage if available
@@ -1237,21 +1394,6 @@ You MUST call the WriteDoc tool with the complete Markdown content. Do not finis
                         usageDetails = usage;
                     }
                 }
-
-                // Flush any remaining non-empty AI summary snippet
-                if (aiLogBuffer.Length > 0)
-                {
-                    var trailingSnippet = ProcessingLogFormatter.SanitizeSingleLine(
-                        RemoveThinkTags(aiLogBuffer.ToString()),
-                        200);
-                    if (!string.IsNullOrEmpty(trailingSnippet))
-                    {
-                        await LogProcessingAsync(step, $"{contextPrefix}{trailingSnippet}", true, null, cancellationToken);
-                    }
-                }
-
-                // Print newline after streaming completes
-                Console.WriteLine();
 
                 attemptStopwatch.Stop();
 
@@ -1294,11 +1436,12 @@ You MUST call the WriteDoc tool with the complete Markdown content. Do not finis
                     operationName,
                     cancellationToken);
 
+                var finalTurnText = finalTurnBuilder.ToString();
                 _logger.LogDebug(
-                    "Streaming response completed. Operation: {Operation}, ContentLength: {Length}",
-                    operationName, contentBuilder.Length);
+                    "Streaming response completed. Operation: {Operation}, FinalTurnLength: {Length}",
+                    operationName, finalTurnText.Length);
 
-                return;
+                return finalTurnText;
             }
             catch (Exception ex) when (ex is not OperationCanceledException && IsTransientException(ex))
             {
