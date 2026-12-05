@@ -32,6 +32,8 @@ export default async function MindMapPage({ params, searchParams }: MindMapPageP
     <MindMapPageContent
       owner={owner}
       repo={repo}
+      branch={branch}
+      lang={lang}
       mindMap={mindMap}
     />
   );

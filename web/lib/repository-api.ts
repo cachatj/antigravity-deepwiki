@@ -307,6 +307,36 @@ export async function fetchMindMap(
 }
 
 /**
+ * Queue regeneration of a repository's project architecture mind map
+ */
+export async function regenerateMindMap(
+  owner: string,
+  repo: string,
+  branch?: string,
+  lang?: string
+): Promise<MindMapResponse> {
+  const params = new URLSearchParams();
+  if (branch) params.set("branch", branch);
+  if (lang) params.set("lang", lang);
+
+  const queryString = params.toString();
+  const url = buildApiUrl(
+    `/api/v1/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/mindmap/regenerate${queryString ? `?${queryString}` : ""}`
+  );
+
+  const response = await fetch(url, {
+    method: "POST",
+    cache: "no-store",
+  });
+
+  if (!response.ok) {
+    throw new Error("Failed to regenerate mind map");
+  }
+
+  return (await response.json()) as MindMapResponse;
+}
+
+/**
  * Delete a repository and all its associated data
  */
 export async function deleteRepository(

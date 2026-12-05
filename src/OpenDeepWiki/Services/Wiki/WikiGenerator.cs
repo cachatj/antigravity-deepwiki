@@ -171,15 +171,15 @@ public class WikiGenerator : IWikiGenerator
             _logger.LogDebug("Tools initialized. ToolCount: {ToolCount}, Tools: {ToolNames}",
                 tools.Length, string.Join(", ", tools.Select(t => t.Name)));
 
-            var userMessage = $@"Generate project architecture mind map for: {workspace.Organization}/{workspace.RepositoryName}
+            var userMessage = $@"Generate project architecture mind map and pipeline lineage flow diagram for: {workspace.Organization}/{workspace.RepositoryName}
 
 Project Type: {repoContext.ProjectType}
 Entry Points: {string.Join(", ", repoContext.EntryPoints.Take(5))}
 
-Execute the workflow now. Read entry point files to understand the architecture, then generate a comprehensive mind map in {branchLanguage.LanguageCode}.
-Remember to call WriteMindMapAsync with the complete mind map content.";
+Execute the workflow now. Read entry point, DAG, SQL, and config files to trace the architecture and end-to-end lineage, then generate the complete output in {branchLanguage.LanguageCode}.
+Remember to call WriteMindMapAsync with the complete content.";
 
-            await ExecuteAgentWithRetryAsync(
+            var finalAnswer = await ExecuteAgentWithRetryAsync(
                 _options.CatalogModel,
                 _options.GetCatalogRequestOptions(),
                 prompt,
@@ -188,7 +188,36 @@ Remember to call WriteMindMapAsync with the complete mind map content.";
                 "MindMapGeneration",
                 ProcessingStep.MindMap,
                 cancellationToken,
-                contextLabel: "mindmap");
+                contextLabel: "mindmap",
+                preferFinalAnswer: true);
+
+            if (!mindMapTool.HasWritten)
+            {
+                var extractedMindMap = ExtractFinalMindMapContent(finalAnswer);
+                if (!string.IsNullOrWhiteSpace(extractedMindMap))
+                {
+                    var writeResult = await mindMapTool.WriteMindMapAsync(extractedMindMap, cancellationToken);
+                    if (writeResult.StartsWith("ERROR:", StringComparison.OrdinalIgnoreCase))
+                    {
+                        throw new InvalidOperationException(
+                            $"Failed to save final mind map response: {writeResult}");
+                    }
+
+                    _logger.LogInformation(
+                        "Saved mind map directly from model's final text response ({Length} chars).",
+                        extractedMindMap.Length);
+                }
+                else
+                {
+                    await LogProcessingAsync(
+                        ProcessingStep.MindMap,
+                        $"[Error] [mindmap] Mind map not saved ({branchLanguage.LanguageCode}): agent neither called WriteMindMapAsync nor returned valid mind map or Mermaid content",
+                        cancellationToken);
+
+                    throw new InvalidOperationException(
+                        "Agent completed without writing mind map via WriteMindMapAsync or final text response");
+                }
+            }
 
             stopwatch.Stop();
             var mindMapContent = branchLanguage.MindMapContent;
@@ -1217,6 +1246,34 @@ When ready, **output the complete Markdown document directly as your final respo
         }
 
         return cleaned;
+    }
+
+    /// <summary>
+    /// Extracts valid mind map / Mermaid lineage content from the model's final assistant text response
+    /// when the model outputs the result directly instead of calling WriteMindMapAsync.
+    /// </summary>
+    public static string? ExtractFinalMindMapContent(string? rawResponse)
+    {
+        if (string.IsNullOrWhiteSpace(rawResponse))
+        {
+            return null;
+        }
+
+        var normalized = MindMapTool.NormalizeMindMapContent(rawResponse);
+        if (string.IsNullOrWhiteSpace(normalized))
+        {
+            return null;
+        }
+
+        var hasMermaid = normalized.Contains("```mermaid", StringComparison.OrdinalIgnoreCase);
+        var hasHeadings = normalized.Split('\n').Any(line => line.TrimStart().StartsWith('#'));
+
+        if (!hasMermaid && !hasHeadings)
+        {
+            return null;
+        }
+
+        return normalized;
     }
 
     /// <summary>

@@ -10,7 +10,10 @@
   "emptyContent": "Mind map content is empty",
   "error": "Unable to load mind map",
   "errorDescription": "Please try again later or check if the repository exists",
+  "regenerate": "Regenerate",
+  "regenerating": "Regenerating...",
   "toolbar": {
+    "flow": "Flow Diagram",
     "mindmap": "Mind Map",
     "list": "List View",
     "zoomIn": "Zoom In",

@@ -76,6 +76,75 @@ public class MindMapApiService(IContext context)
             Content = branchLanguage.MindMapContent
         });
     }
+
+    /// <summary>
+    /// Reset and queue mind map regeneration for a repository branch/language
+    /// </summary>
+    [HttpPost("/{owner}/{repo}/mindmap/regenerate")]
+    public async Task<IResult> RegenerateMindMapAsync(
+        string owner,
+        string repo,
+        [FromQuery] string? branch,
+        [FromQuery] string? lang)
+    {
+        var repository = await context.Repositories
+            .AsNoTracking()
+            .FirstOrDefaultAsync(r => !r.IsDeleted && r.OrgName == owner && r.RepoName == repo);
+
+        if (repository is null)
+        {
+            return Results.NotFound(new { error = "Repository does not exist" });
+        }
+
+        var branchQuery = context.RepositoryBranches
+            .AsNoTracking()
+            .Where(b => !b.IsDeleted && b.RepositoryId == repository.Id);
+
+        if (!string.IsNullOrEmpty(branch))
+        {
+            branchQuery = branchQuery.Where(b => b.BranchName == branch);
+        }
+
+        var repoBranch = await branchQuery.FirstOrDefaultAsync();
+        if (repoBranch is null)
+        {
+            return Results.NotFound(new { error = "Branch does not exist" });
+        }
+
+        var languageQuery = context.BranchLanguages
+            .Where(l => l.RepositoryBranchId == repoBranch.Id && !l.IsDeleted);
+
+        if (!string.IsNullOrEmpty(lang))
+        {
+            languageQuery = languageQuery.Where(l => l.LanguageCode == lang);
+        }
+        else
+        {
+            languageQuery = languageQuery.OrderByDescending(l => l.IsDefault);
+        }
+
+        var branchLanguage = await languageQuery.FirstOrDefaultAsync();
+        if (branchLanguage is null)
+        {
+            return Results.NotFound(new { error = "Language does not exist" });
+        }
+
+        branchLanguage.MindMapStatus = MindMapStatus.Pending;
+        branchLanguage.MindMapContent = null;
+        branchLanguage.UpdateTimestamp();
+        await context.SaveChangesAsync();
+
+        return Results.Ok(new MindMapResponse
+        {
+            Owner = owner,
+            Repo = repo,
+            Branch = repoBranch.BranchName,
+            Language = branchLanguage.LanguageCode,
+            Status = branchLanguage.MindMapStatus,
+            StatusName = branchLanguage.MindMapStatus.ToString(),
+            Content = branchLanguage.MindMapContent
+        });
+    }
 }
 
 /// <summary>

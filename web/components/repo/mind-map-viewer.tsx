@@ -1,10 +1,11 @@
 "use client";
 
 import { useEffect, useRef, useState, useCallback, useMemo, useSyncExternalStore } from "react";
-import { Download, ZoomIn, ZoomOut, RotateCcw, List, Network } from "lucide-react";
+import { Download, ZoomIn, ZoomOut, RotateCcw, List, Network, GitBranch } from "lucide-react";
 import { useTheme } from "next-themes";
 import { useTranslations } from "@/hooks/use-translations";
 import { buildFileUrl } from "@/lib/git-url";
+import { MermaidBlock } from "@/components/repo/markdown-renderer";
 
 interface MindMapViewerProps {
   content: string;
@@ -14,7 +15,7 @@ interface MindMapViewerProps {
   gitUrl?: string;
 }
 
-type ViewMode = "mindmap" | "list";
+type ViewMode = "flow" | "mindmap" | "list";
 
 interface TreeNode {
   title: string;
@@ -52,10 +53,27 @@ const CENTER_COLOR = { bg: "#f3e8ff", border: "#a855f7", text: "#7c3aed" };
 const CENTER_COLOR_DARK = { bg: "#581c87", border: "#c084fc", text: "#e9d5ff" };
 
 /**
- * Parse mind map content into tree structure
+ * Extract fenced ```mermaid ... ``` diagram blocks from mind map content
+ */
+function extractMermaidBlocks(content: string): string[] {
+  const blocks: string[] = [];
+  const regex = /```mermaid\s*\n([\s\S]*?)```/gi;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(content)) !== null) {
+    const code = match[1].trim();
+    if (code) {
+      blocks.push(code);
+    }
+  }
+  return blocks;
+}
+
+/**
+ * Parse mind map content into tree structure (ignoring fenced code blocks)
  */
 function parseMindMapContent(content: string): TreeNode[] {
-  const lines = content.split("\n").filter(line => line.trim());
+  const stripped = content.replace(/```[\s\S]*?```/g, "");
+  const lines = stripped.split("\n").filter(line => line.trim());
   const root: TreeNode[] = [];
   const stack: { node: TreeNode; level: number }[] = [];
 
@@ -477,7 +495,11 @@ const emptySubscribe = () => () => {};
 export function MindMapViewer({ content, owner, repo, branch = "main", gitUrl }: MindMapViewerProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
-  const [viewMode, setViewMode] = useState<ViewMode>("mindmap");
+  const mermaidBlocks = useMemo(() => extractMermaidBlocks(content), [content]);
+  const treeNodes = useMemo(() => parseMindMapContent(content), [content]);
+  const hasMermaid = mermaidBlocks.length > 0;
+  const hasTree = treeNodes.length > 0;
+  const [viewMode, setViewMode] = useState<ViewMode>(() => (hasMermaid ? "flow" : "mindmap"));
   const [scale, setScale] = useState(1);
   const [baseScale, setBaseScale] = useState(1);
   const mounted = useSyncExternalStore(
@@ -490,12 +512,19 @@ export function MindMapViewer({ content, owner, repo, branch = "main", gitUrl }:
 
   const defaultGitUrl = gitUrl || `https://github.com/${owner}/${repo}`;
   const repoName = `${owner}/${repo}`;
-  const treeNodes = useMemo(() => parseMindMapContent(content), [content]);
   const isDark = resolvedTheme === "dark";
+
+  // Derive effective view mode so it stays valid if content changes
+  const activeViewMode: ViewMode =
+    viewMode === "flow" && !hasMermaid && hasTree
+      ? "mindmap"
+      : viewMode !== "flow" && !hasTree && hasMermaid
+        ? "flow"
+        : viewMode;
 
   // Mouse wheel zoom
   useEffect(() => {
-    if (!mounted || viewMode !== "mindmap" || !containerRef.current) return;
+    if (!mounted || activeViewMode !== "mindmap" || !containerRef.current) return;
 
     const container = containerRef.current;
     const handleWheel = (e: WheelEvent) => {
@@ -508,11 +537,11 @@ export function MindMapViewer({ content, owner, repo, branch = "main", gitUrl }:
 
     container.addEventListener("wheel", handleWheel, { passive: false });
     return () => container.removeEventListener("wheel", handleWheel);
-  }, [mounted, viewMode]);
+  }, [mounted, activeViewMode]);
 
   // Draw mind map
   useEffect(() => {
-    if (!mounted || viewMode !== "mindmap" || !canvasRef.current || !containerRef.current) return;
+    if (!mounted || activeViewMode !== "mindmap" || !canvasRef.current || !containerRef.current) return;
 
     const canvas = canvasRef.current;
     const container = containerRef.current;
@@ -545,7 +574,7 @@ export function MindMapViewer({ content, owner, repo, branch = "main", gitUrl }:
 
     // Draw mind map
     drawMindMap(ctx, root);
-  }, [mounted, viewMode, treeNodes, repoName, isDark]);
+  }, [mounted, activeViewMode, treeNodes, repoName, isDark]);
 
   const actualScale = baseScale * scale;
   const handleZoomIn = useCallback(() => setScale(s => Math.min(s + 0.2, 3)), []);
@@ -578,7 +607,7 @@ export function MindMapViewer({ content, owner, repo, branch = "main", gitUrl }:
     URL.revokeObjectURL(url);
   }, [owner, repo]);
 
-  if (treeNodes.length === 0 && !content.trim()) {
+  if (!hasTree && !hasMermaid && !content.trim()) {
     return (
       <div className="text-center py-12 text-fd-muted-foreground">
         <p>{t("mindmap.emptyContent")}</p>
@@ -591,27 +620,42 @@ export function MindMapViewer({ content, owner, repo, branch = "main", gitUrl }:
       {/* Toolbar */}
       <div className="flex items-center justify-between gap-4 p-3 bg-fd-muted/30 rounded-lg flex-wrap">
         <div className="flex items-center gap-2">
-          <button
-            onClick={() => setViewMode("mindmap")}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm transition-colors ${
-              viewMode === "mindmap" ? "bg-fd-primary text-fd-primary-foreground" : "hover:bg-fd-muted"
-            }`}
-          >
-            <Network className="h-4 w-4" />
-            {t("mindmap.toolbar.mindmap")}
-          </button>
-          <button
-            onClick={() => setViewMode("list")}
-            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm transition-colors ${
-              viewMode === "list" ? "bg-fd-primary text-fd-primary-foreground" : "hover:bg-fd-muted"
-            }`}
-          >
-            <List className="h-4 w-4" />
-            {t("mindmap.toolbar.list")}
-          </button>
+          {hasMermaid && (
+            <button
+              onClick={() => setViewMode("flow")}
+              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm transition-colors ${
+                activeViewMode === "flow" ? "bg-fd-primary text-fd-primary-foreground" : "hover:bg-fd-muted"
+              }`}
+            >
+              <GitBranch className="h-4 w-4" />
+              {t("mindmap.toolbar.flow")}
+            </button>
+          )}
+          {hasTree && (
+            <>
+              <button
+                onClick={() => setViewMode("mindmap")}
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm transition-colors ${
+                  activeViewMode === "mindmap" ? "bg-fd-primary text-fd-primary-foreground" : "hover:bg-fd-muted"
+                }`}
+              >
+                <Network className="h-4 w-4" />
+                {t("mindmap.toolbar.mindmap")}
+              </button>
+              <button
+                onClick={() => setViewMode("list")}
+                className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm transition-colors ${
+                  activeViewMode === "list" ? "bg-fd-primary text-fd-primary-foreground" : "hover:bg-fd-muted"
+                }`}
+              >
+                <List className="h-4 w-4" />
+                {t("mindmap.toolbar.list")}
+              </button>
+            </>
+          )}
         </div>
 
-        {viewMode === "mindmap" && (
+        {activeViewMode === "mindmap" && (
           <div className="flex items-center gap-2">
             <div className="flex items-center gap-1 border rounded-md">
               <button onClick={handleZoomOut} className="p-1.5 hover:bg-fd-muted rounded-l-md" title={t("mindmap.toolbar.zoomOut")}>
@@ -637,8 +681,19 @@ export function MindMapViewer({ content, owner, repo, branch = "main", gitUrl }:
         )}
       </div>
 
+      {/* Flow diagram view (Mermaid lineage / architecture flow) */}
+      {activeViewMode === "flow" && hasMermaid && (
+        <div className="space-y-4">
+          {mermaidBlocks.map((code, index) => (
+            <div key={index} className="border rounded-lg p-4 bg-fd-card overflow-x-auto">
+              <MermaidBlock code={code} />
+            </div>
+          ))}
+        </div>
+      )}
+
       {/* Mind map view */}
-      {viewMode === "mindmap" && (
+      {activeViewMode === "mindmap" && hasTree && (
         <div className="border rounded-lg overflow-hidden bg-fd-card">
           <div ref={containerRef} className="overflow-auto flex items-center justify-center p-4 relative" style={{ minHeight: "calc(100vh - 280px)" }}>
             <div className="transition-transform duration-200" style={{ transform: `scale(${actualScale})`, transformOrigin: "center center" }}>
@@ -652,7 +707,7 @@ export function MindMapViewer({ content, owner, repo, branch = "main", gitUrl }:
       )}
 
       {/* List view */}
-      {viewMode === "list" && (
+      {activeViewMode === "list" && (
         <div className="border rounded-lg p-4 bg-fd-card">
           <div className="text-sm text-fd-muted-foreground mb-4">{t("mindmap.tips.expand")} • {t("mindmap.tips.link")}</div>
           <div className="space-y-1">

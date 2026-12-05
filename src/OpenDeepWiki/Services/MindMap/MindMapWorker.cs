@@ -20,6 +20,9 @@ public class MindMapWorker : BackgroundService
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<MindMapWorker> _logger;
     private static readonly TimeSpan PollingInterval = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan FailedRetryCooldown = TimeSpan.FromMinutes(5);
+    private const int MaxConsecutiveFailures = 3;
+    private readonly Dictionary<string, (int Attempts, DateTime LastAttemptUtc)> _failureBackoff = new();
 
     public MindMapWorker(
         IServiceScopeFactory scopeFactory,
@@ -33,6 +36,20 @@ public class MindMapWorker : BackgroundService
     {
         _logger.LogInformation("MindMap worker started. Polling interval: {PollingInterval}s",
             PollingInterval.TotalSeconds);
+
+        try
+        {
+            await RecoverStuckProcessingMindMapsAsync(stoppingToken);
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            _logger.LogInformation("MindMap worker is shutting down");
+            return;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Failed to recover stuck processing mind maps on startup");
+        }
 
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -56,6 +73,40 @@ public class MindMapWorker : BackgroundService
         _logger.LogInformation("MindMap worker stopped");
     }
 
+    /// <summary>
+    /// Resets any MindMapStatus.Processing records left orphaned by a prior crash, restart, or incomplete run.
+    /// Safe because MindMapWorker processes one task at a time.
+    /// </summary>
+    private async Task RecoverStuckProcessingMindMapsAsync(CancellationToken stoppingToken)
+    {
+        using var scope = _scopeFactory.CreateScope();
+        var context = scope.ServiceProvider.GetService<IContext>();
+        if (context == null)
+        {
+            return;
+        }
+
+        var stuckItems = await context.BranchLanguages
+            .Where(bl => !bl.IsDeleted && bl.MindMapStatus == MindMapStatus.Processing)
+            .ToListAsync(stoppingToken);
+
+        if (stuckItems.Count == 0)
+        {
+            return;
+        }
+
+        foreach (var item in stuckItems)
+        {
+            item.MindMapStatus = MindMapStatus.Pending;
+            item.UpdateTimestamp();
+        }
+
+        await context.SaveChangesAsync(stoppingToken);
+        _logger.LogWarning(
+            "Recovered {Count} orphaned mind map task(s) stuck in Processing state back to Pending",
+            stuckItems.Count);
+    }
+
     private async Task ProcessPendingMindMapsAsync(CancellationToken stoppingToken)
     {
         using var scope = _scopeFactory.CreateScope();
@@ -70,10 +121,12 @@ public class MindMapWorker : BackgroundService
             return;
         }
 
+        var attemptedThisCycle = new HashSet<string>(StringComparer.Ordinal);
+
         while (!stoppingToken.IsCancellationRequested)
         {
             // Query branch languages that finished processing but whose mind map status is Pending or Failed
-            var branchLanguage = await context.BranchLanguages
+            var candidates = await context.BranchLanguages
                 .Include(bl => bl.RepositoryBranch)
                 .ThenInclude(rb => rb!.Repository)
                 .Where(bl => !bl.IsDeleted &&
@@ -83,26 +136,73 @@ public class MindMapWorker : BackgroundService
                              !bl.RepositoryBranch.Repository.IsDeleted &&
                              bl.RepositoryBranch.Repository.Status == RepositoryStatus.Completed &&
                              (bl.MindMapStatus == MindMapStatus.Pending || bl.MindMapStatus == MindMapStatus.Failed))
-                .OrderBy(bl => bl.CreatedAt)
-                .FirstOrDefaultAsync(stoppingToken);
+                .OrderBy(bl => bl.MindMapStatus == MindMapStatus.Pending ? 0 : 1)
+                .ThenBy(bl => bl.CreatedAt)
+                .ToListAsync(stoppingToken);
+
+            var nowUtc = DateTime.UtcNow;
+            var branchLanguage = candidates.FirstOrDefault(bl =>
+            {
+                if (attemptedThisCycle.Contains(bl.Id))
+                {
+                    return false;
+                }
+
+                // Always allow Pending (e.g. newly created or explicitly regenerated)
+                if (bl.MindMapStatus == MindMapStatus.Pending)
+                {
+                    _failureBackoff.Remove(bl.Id);
+                    return true;
+                }
+
+                // Apply cooldown and retry cap for Failed items to prevent tight spin loops
+                if (_failureBackoff.TryGetValue(bl.Id, out var backoff))
+                {
+                    if (backoff.Attempts >= MaxConsecutiveFailures)
+                    {
+                        return false;
+                    }
+
+                    if (nowUtc - backoff.LastAttemptUtc < FailedRetryCooldown)
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
+            });
 
             if (branchLanguage == null)
             {
-                _logger.LogDebug("No pending mindmap tasks found");
+                _logger.LogDebug("No eligible pending mindmap tasks found");
                 break;
             }
 
-            await ProcessMindMapAsync(
+            attemptedThisCycle.Add(branchLanguage.Id);
+
+            var succeeded = await ProcessMindMapAsync(
                 branchLanguage,
                 context,
                 repositoryAnalyzer,
                 wikiGenerator,
                 processingLogService,
                 stoppingToken);
+
+            if (succeeded)
+            {
+                _failureBackoff.Remove(branchLanguage.Id);
+            }
+            else
+            {
+                var prevAttempts = _failureBackoff.TryGetValue(branchLanguage.Id, out var prev)
+                    ? prev.Attempts
+                    : 0;
+                _failureBackoff[branchLanguage.Id] = (prevAttempts + 1, DateTime.UtcNow);
+            }
         }
     }
 
-    private async Task ProcessMindMapAsync(
+    private async Task<bool> ProcessMindMapAsync(
         BranchLanguage branchLanguage,
         IContext context,
         IRepositoryAnalyzer repositoryAnalyzer,
@@ -169,6 +269,8 @@ public class MindMapWorker : BackgroundService
                         $"[mindmap] Mind map worker completed for {repository.OrgName}/{repository.RepoName}@{branch.BranchName} ({branchLanguage.LanguageCode}) in {ProcessingLogFormatter.FormatDuration(stopwatch.Elapsed)}",
                         cancellationToken: stoppingToken);
                 }
+
+                return true;
             }
             finally
             {
@@ -187,7 +289,14 @@ public class MindMapWorker : BackgroundService
                 "MindMap generation failed. BranchLanguageId: {BranchLanguageId}, Duration: {Duration}ms",
                 branchLanguage.Id, stopwatch.ElapsedMilliseconds);
 
-            // Record failure (MindMapStatus is already updated in WikiGenerator.GenerateMindMapAsync)
+            if (branchLanguage.MindMapStatus != MindMapStatus.Failed)
+            {
+                branchLanguage.MindMapStatus = MindMapStatus.Failed;
+                branchLanguage.UpdateTimestamp();
+                await context.SaveChangesAsync(stoppingToken);
+            }
+
+            // Record failure
             if (processingLogService != null)
             {
                 await processingLogService.LogAsync(
@@ -196,6 +305,8 @@ public class MindMapWorker : BackgroundService
                     $"[Error] [mindmap] Mind map generation failed for {repository.OrgName}/{repository.RepoName}@{branch.BranchName} ({branchLanguage.LanguageCode}) after {ProcessingLogFormatter.FormatDuration(stopwatch.Elapsed)}: {ProcessingLogFormatter.FormatExceptionSummary(ex)}",
                     cancellationToken: stoppingToken);
             }
+
+            return false;
         }
     }
 }
