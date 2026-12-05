@@ -6,6 +6,7 @@ import { useTheme } from "next-themes";
 import { useTranslations } from "@/hooks/use-translations";
 import { buildFileUrl } from "@/lib/git-url";
 import { MermaidBlock } from "@/components/repo/markdown-renderer";
+import { D2Block } from "@/components/repo/d2-diagram";
 
 interface MindMapViewerProps {
   content: string;
@@ -52,17 +53,23 @@ const BRANCH_COLORS_DARK = [
 const CENTER_COLOR = { bg: "#f3e8ff", border: "#a855f7", text: "#7c3aed" };
 const CENTER_COLOR_DARK = { bg: "#581c87", border: "#c084fc", text: "#e9d5ff" };
 
+interface FlowDiagramBlock {
+  type: "d2" | "mermaid";
+  code: string;
+}
+
 /**
- * Extract fenced ```mermaid ... ``` diagram blocks from mind map content
+ * Extract fenced ```d2 and legacy ```mermaid diagram blocks from mind map content
  */
-function extractMermaidBlocks(content: string): string[] {
-  const blocks: string[] = [];
-  const regex = /```mermaid\s*\n([\s\S]*?)```/gi;
+function extractFlowDiagrams(content: string): FlowDiagramBlock[] {
+  const blocks: FlowDiagramBlock[] = [];
+  const regex = /```(d2|mermaid)\s*\r?\n([\s\S]*?)```/gi;
   let match: RegExpExecArray | null;
   while ((match = regex.exec(content)) !== null) {
-    const code = match[1].trim();
+    const type = match[1].toLowerCase() === "d2" ? "d2" : "mermaid";
+    const code = match[2].trim();
     if (code) {
-      blocks.push(code);
+      blocks.push({ type, code });
     }
   }
   return blocks;
@@ -495,11 +502,11 @@ const emptySubscribe = () => () => {};
 export function MindMapViewer({ content, owner, repo, branch = "main", gitUrl }: MindMapViewerProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
-  const mermaidBlocks = useMemo(() => extractMermaidBlocks(content), [content]);
+  const flowDiagrams = useMemo(() => extractFlowDiagrams(content), [content]);
   const treeNodes = useMemo(() => parseMindMapContent(content), [content]);
-  const hasMermaid = mermaidBlocks.length > 0;
+  const hasFlowDiagram = flowDiagrams.length > 0;
   const hasTree = treeNodes.length > 0;
-  const [viewMode, setViewMode] = useState<ViewMode>(() => (hasMermaid ? "flow" : "mindmap"));
+  const [viewMode, setViewMode] = useState<ViewMode>(() => (hasFlowDiagram ? "flow" : "mindmap"));
   const [scale, setScale] = useState(1);
   const [baseScale, setBaseScale] = useState(1);
   const mounted = useSyncExternalStore(
@@ -516,9 +523,9 @@ export function MindMapViewer({ content, owner, repo, branch = "main", gitUrl }:
 
   // Derive effective view mode so it stays valid if content changes
   const activeViewMode: ViewMode =
-    viewMode === "flow" && !hasMermaid && hasTree
+    viewMode === "flow" && !hasFlowDiagram && hasTree
       ? "mindmap"
-      : viewMode !== "flow" && !hasTree && hasMermaid
+      : viewMode !== "flow" && !hasTree && hasFlowDiagram
         ? "flow"
         : viewMode;
 
@@ -607,7 +614,7 @@ export function MindMapViewer({ content, owner, repo, branch = "main", gitUrl }:
     URL.revokeObjectURL(url);
   }, [owner, repo]);
 
-  if (!hasTree && !hasMermaid && !content.trim()) {
+  if (!hasTree && !hasFlowDiagram && !content.trim()) {
     return (
       <div className="text-center py-12 text-fd-muted-foreground">
         <p>{t("mindmap.emptyContent")}</p>
@@ -620,7 +627,7 @@ export function MindMapViewer({ content, owner, repo, branch = "main", gitUrl }:
       {/* Toolbar */}
       <div className="flex items-center justify-between gap-4 p-3 bg-fd-muted/30 rounded-lg flex-wrap">
         <div className="flex items-center gap-2">
-          {hasMermaid && (
+          {hasFlowDiagram && (
             <button
               onClick={() => setViewMode("flow")}
               className={`flex items-center gap-1.5 px-3 py-1.5 rounded-md text-sm transition-colors ${
@@ -681,12 +688,16 @@ export function MindMapViewer({ content, owner, repo, branch = "main", gitUrl }:
         )}
       </div>
 
-      {/* Flow diagram view (Mermaid lineage / architecture flow) */}
-      {activeViewMode === "flow" && hasMermaid && (
+      {/* Flow diagram view (D2 or legacy Mermaid lineage / architecture flow) */}
+      {activeViewMode === "flow" && hasFlowDiagram && (
         <div className="space-y-4">
-          {mermaidBlocks.map((code, index) => (
+          {flowDiagrams.map((diagram, index) => (
             <div key={index} className="border rounded-lg p-4 bg-fd-card overflow-x-auto">
-              <MermaidBlock code={code} />
+              {diagram.type === "d2" ? (
+                <D2Block code={diagram.code} />
+              ) : (
+                <MermaidBlock code={diagram.code} />
+              )}
             </div>
           ))}
         </div>

@@ -27,6 +27,7 @@ import {
 } from "@/lib/codemap-api";
 import { CodeViewer, type CodeTarget } from "./code-viewer";
 import { MarkdownRenderer, MermaidBlock } from "./markdown-renderer";
+import { D2Block } from "./d2-diagram";
 import { useTranslations } from "@/hooks/use-translations";
 
 interface CodemapViewerProps {
@@ -482,11 +483,17 @@ export function CodemapViewer({
                     </div>
                   )}
 
-                  {/* Mermaid diagram */}
-                  {section.mermaid && (
+                  {/* Section diagram (D2 primary, Mermaid fallback) */}
+                  {section.d2 ? (
                     <div className="my-2">
-                      <MermaidBlock code={section.mermaid} />
+                      <D2Block code={section.d2} />
                     </div>
+                  ) : (
+                    section.mermaid && (
+                      <div className="my-2">
+                        <MermaidBlock code={section.mermaid} />
+                      </div>
+                    )
                   )}
 
                   {/* Steps */}

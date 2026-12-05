@@ -8,6 +8,7 @@ using Markdig.Renderers.Html;
 using Markdig.Syntax;
 using Markdig.Syntax.Inlines;
 using OpenDeepWiki.Entities;
+using OpenDeepWiki.Services.Diagrams;
 
 namespace OpenDeepWiki.Services.Wiki;
 
@@ -15,7 +16,7 @@ namespace OpenDeepWiki.Services.Wiki;
 /// Builds a self-contained, offline-browsable HTML site (as a ZIP archive) from a wiki's document catalog.
 /// Open index.html from the extracted folder and every page, diagram and code block works without a server.
 /// </summary>
-public class WikiHtmlExportService(ILogger<WikiHtmlExportService> logger)
+public class WikiHtmlExportService(ILogger<WikiHtmlExportService> logger, ID2RenderService? d2RenderService = null)
 {
     private const string AssetsDir = "assets";
     private const string PagesDir = "pages";
@@ -208,7 +209,7 @@ public class WikiHtmlExportService(ILogger<WikiHtmlExportService> logger)
         var sb = new StringBuilder();
         var renderer = new HtmlRenderer(new StringWriter(sb));
         Pipeline.Setup(renderer);
-        renderer.ObjectRenderers.Replace<CodeBlockRenderer>(new MermaidAwareCodeBlockRenderer());
+        renderer.ObjectRenderers.Replace<CodeBlockRenderer>(new DiagramAwareCodeBlockRenderer(d2RenderService, logger));
         renderer.Render(document);
         renderer.Writer.Flush();
         return sb.ToString();
@@ -275,22 +276,63 @@ public class WikiHtmlExportService(ILogger<WikiHtmlExportService> logger)
         return match is null ? null : Relative(currentFile, slugToFile[match]) + fragment;
     }
 
-    /// <summary>Emits ```mermaid fences as &lt;pre class="mermaid"&gt; so Mermaid renders them in the browser.</summary>
-    private sealed class MermaidAwareCodeBlockRenderer : CodeBlockRenderer
+    /// <summary>Emits ```d2 blocks as inline SVG (when available) and legacy ```mermaid fences as &lt;pre class="mermaid"&gt;.</summary>
+    private sealed class DiagramAwareCodeBlockRenderer(
+        ID2RenderService? d2RenderService,
+        ILogger<WikiHtmlExportService> logger) : CodeBlockRenderer
     {
         protected override void Write(HtmlRenderer renderer, CodeBlock obj)
         {
-            if (obj is FencedCodeBlock fenced &&
-                string.Equals(fenced.Info?.Trim(), "mermaid", StringComparison.OrdinalIgnoreCase))
+            if (obj is FencedCodeBlock fenced)
             {
-                renderer.EnsureLine();
-                renderer.Write("<pre class=\"mermaid\">");
-                renderer.WriteLeafRawLines(obj, true, true);
-                renderer.WriteLine("</pre>");
-                return;
+                var info = fenced.Info?.Trim();
+                if (string.Equals(info, "mermaid", StringComparison.OrdinalIgnoreCase))
+                {
+                    renderer.EnsureLine();
+                    renderer.Write("<pre class=\"mermaid\">");
+                    renderer.WriteLeafRawLines(obj, true, true);
+                    renderer.WriteLine("</pre>");
+                    return;
+                }
+
+                if (string.Equals(info, "d2", StringComparison.OrdinalIgnoreCase) && d2RenderService != null)
+                {
+                    var d2Code = ExtractLeafLines(obj);
+                    if (!string.IsNullOrWhiteSpace(d2Code))
+                    {
+                        try
+                        {
+                            var result = d2RenderService.RenderSvgAsync(d2Code, darkMode: false).GetAwaiter().GetResult();
+                            if (result.Success && !string.IsNullOrWhiteSpace(result.Svg))
+                            {
+                                renderer.EnsureLine();
+                                renderer.Write("<div class=\"d2-diagram\">");
+                                renderer.Write(result.Svg);
+                                renderer.WriteLine("</div>");
+                                return;
+                            }
+                        }
+                        catch (Exception ex)
+                        {
+                            logger.LogWarning(ex, "Failed to render D2 diagram during HTML export, falling back to code block");
+                        }
+                    }
+                }
             }
 
             base.Write(renderer, obj);
+        }
+
+        private static string ExtractLeafLines(CodeBlock block)
+        {
+            var sb = new StringBuilder();
+            var lines = block.Lines;
+            for (var i = 0; i < lines.Count; i++)
+            {
+                var slice = lines.Lines[i].Slice;
+                sb.AppendLine(slice.ToString());
+            }
+            return sb.ToString().Trim();
         }
     }
 
@@ -502,7 +544,8 @@ public class WikiHtmlExportService(ILogger<WikiHtmlExportService> logger)
         .content pre{position:relative;background:var(--code);border:1px solid var(--border);border-radius:8px;padding:14px;overflow:auto}
         .content pre code{background:none;padding:0;font-size:.85em}
         .content pre.mermaid{background:transparent;border:none;text-align:center;overflow:visible}
-        .content pre.mermaid svg{max-width:100%;height:auto}
+        .content pre.mermaid svg,.content .d2-diagram svg{max-width:100%;height:auto}
+        .content .d2-diagram{margin:16px 0;text-align:center;overflow-x:auto}
         .content .math{overflow-x:auto}
         .content div.math{margin:1em 0;text-align:center}
         .katex-display{overflow-x:auto;overflow-y:hidden;padding:.25em 0}

@@ -4,6 +4,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.AI;
 using OpenDeepWiki.EFCore;
 using OpenDeepWiki.Entities;
+using OpenDeepWiki.Services.Diagrams;
 
 namespace OpenDeepWiki.Agents.Tools;
 
@@ -17,6 +18,7 @@ public class DocTool
     private readonly string _branchLanguageId;
     private readonly string _catalogPath;
     private readonly GitTool? _gitTool;
+    private readonly ID2RenderService? _d2RenderService;
 
     /// <summary>
     /// Indicates whether <see cref="WriteAsync"/> or <see cref="EditAsync"/> succeeded during this tool's lifetime.
@@ -30,12 +32,19 @@ public class DocTool
     /// <param name="branchLanguageId">The branch language ID to operate on.</param>
     /// <param name="catalogPath">The catalog item path this tool operates on.</param>
     /// <param name="gitTool">Optional GitTool instance to track read files.</param>
-    public DocTool(IContext context, string branchLanguageId, string catalogPath, GitTool? gitTool = null)
+    /// <param name="d2RenderService">Optional D2 rendering service for syntax validation and pre-rendering.</param>
+    public DocTool(
+        IContext context,
+        string branchLanguageId,
+        string catalogPath,
+        GitTool? gitTool = null,
+        ID2RenderService? d2RenderService = null)
     {
         _context = context ?? throw new ArgumentNullException(nameof(context));
         _branchLanguageId = branchLanguageId ?? throw new ArgumentNullException(nameof(branchLanguageId));
         _catalogPath = catalogPath ?? throw new ArgumentNullException(nameof(catalogPath));
         _gitTool = gitTool;
+        _d2RenderService = d2RenderService;
     }
 
     /// <summary>
@@ -63,6 +72,15 @@ content: '# Overview\n\nThis is the overview section...'")]
         if (string.IsNullOrWhiteSpace(content))
         {
             return "ERROR: Content cannot be empty. Please provide valid Markdown content for the document.";
+        }
+
+        if (_d2RenderService != null)
+        {
+            var validation = await _d2RenderService.ValidateAndPreRenderMarkdownAsync(content, cancellationToken);
+            if (!validation.IsValid)
+            {
+                return $"ERROR: Invalid D2 diagram syntax in document:\n{string.Join("\n", validation.Errors)}\nPlease fix the ```d2 block syntax and call WriteAsync again.";
+            }
         }
 
         try

@@ -69,6 +69,10 @@ public sealed class CodemapSection
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Mermaid { get; set; }
 
+    [JsonPropertyName("d2")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? D2 { get; set; }
+
     [JsonPropertyName("steps")]
     public List<CodemapStep> Steps { get; set; } = [];
 }

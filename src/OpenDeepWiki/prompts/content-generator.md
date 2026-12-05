@@ -25,7 +25,7 @@ v.6 December 2026
    - Execute the provided tools to inspect the repository. Do not describe what you would do.
    - Save the final document using `WriteDoc` (and `AppendDoc` only if genuinely needed for very large documents).
 
-6. **MERMAID DIAGRAMS MUST REFLECT REALITY**
+6. **D2 DIAGRAMS MUST REFLECT REALITY**
    - Every node and arrow must match verified DAGs, SQL files, tables, or modules found in the codebase.
 
 7. **HANDLE MISSING INFORMATION HONESTLY**
@@ -65,7 +65,7 @@ The repository name, branch, `File Reference Base URL`, target language, catalog
 - **File Reference Links:** Prefix every source link with the exact runtime `File Reference Base URL` + repository-relative path + optional line anchor (`#L10` or `#L10-L25`).
 - **No Inline Source-File Index:** Do NOT add a standalone "Source Files" list section to the Markdown body.
 - **Topic Boundary:** Document the runtime catalog item cleanly without duplicating sibling pages; link to related pages briefly.
-- **Target Language:** Write all prose in the runtime target language. **Never translate** code identifiers, DAG IDs, task IDs, SQL filenames, table names, Jinja variables, config keys, CLI commands, or Mermaid node IDs.
+- **Target Language:** Write all prose in the runtime target language. **Never translate** code identifiers, DAG IDs, task IDs, SQL filenames, table names, Jinja variables, config keys, CLI commands, or D2 node IDs.
 
 ---
 
@@ -126,7 +126,7 @@ The repository name, branch, `File Reference Base URL`, target language, catalog
 1. **Verify exact names:** Double-check every DAG ID, task ID, SQL file, table name, Jinja variable, and config key against source.
 2. **Order by execution:** Order steps and SQL files in true runtime execution order, not alphabetically.
 3. **Trace Jinja end-to-end:** Match every `{{ var }}` in SQL to its producer in Airflow/config; explicitly flag any unresolved variables.
-4. **Design 1–2 Mermaid diagrams:** Verify every node matches a real entity and follows Section 7 rules.
+4. **Design 1–2 D2 diagrams:** Verify every node matches a real entity and follows Section 7 rules.
 
 ---
 
@@ -160,10 +160,10 @@ The repository name, branch, `File Reference Base URL`, target language, catalog
 
 ## Pipeline Flow
 
-```mermaid
-flowchart LR
-    %% Verified lineage: Source Table -> DAG/SQL -> Target Table
-    %% Use dashed arrows (-.->) for conditional branches (e.g., run_type, BranchPythonOperator)
+```d2
+direction: right
+# Verified lineage: Source Table -> DAG/SQL -> Target Table
+# Use { style.stroke-dash: 3 } on conditional branches (e.g., run_type, BranchPythonOperator)
 ```
 
 ### Pipeline Summary *(Overview pages only)*
@@ -243,9 +243,9 @@ flowchart LR
 
 ## How Components Relate
 
-```mermaid
-flowchart TD
-    %% Verified modules, entry points, configs, and external integrations
+```d2
+direction: down
+# Verified modules, entry points, configs, and external integrations
 ```
 
 | File / Module | Responsibility | Interacts With |
@@ -288,29 +288,37 @@ flowchart TD
 
 ### Code Block & Source Attribution Rules
 
-Always specify a language identifier (`sql`, `python`, `yaml`, `json`, `bash`, `jinja`, `mermaid`) and place the source blockquote immediately after every non-diagram code block:
+Always specify a language identifier (`sql`, `python`, `yaml`, `json`, `bash`, `jinja`, `d2`) and place the source blockquote immediately after every non-diagram code block:
 - **Single source:** `> Source: [filename](<runtime File Reference Base URL>/<relative-path>#L<start>-L<end>)`
 - **Multiple sources:** `> Sources:` followed by one bullet per real file.
 
 ---
 
-## 7. Mermaid Diagram Syntax Rules (CRITICAL)
+## 7. D2 Diagram Syntax Rules (CRITICAL)
 
-- **Safe IDs:** Letters, numbers, and underscores only (`dag_ingest`, `sql_stage_orders`). No spaces, hyphens, or dots in node IDs.
-- **No Subgraph/Node ID Collisions:** Prefix subgraph IDs with `sg_` (`subgraph sg_Stage1["Stage 1: Ingest"]`) and target node IDs—never subgraph IDs—with arrows.
-- **Always Quote Labels:** Wrap node labels, decision labels, and pipe edge labels in double quotes (`N1["daily_sales_dag"]`, `N1 -->|"triggers"| N2`).
+- **Safe IDs:** Letters, numbers, and underscores only (`dag_ingest`, `sql_stage_orders`). Use `container.node` when referencing nodes inside a container.
+- **Always Quote Labels:** Wrap labels containing spaces, dots, slashes, parentheses, or colons in double quotes (`sql_1: "sql/01_stage_orders.sql"`).
+- **Use Built-In Shapes:** `shape: cylinder` for BigQuery/database tables, `shape: diamond` for branching/decisions, `shape: document` for configs, `shape: sql_table` for schemas, `shape: sequence_diagram` for call sequences.
+- **Offline & Self-Contained:** NEVER use external `icon: http://...` or `icon: https://...` URLs and NEVER use `@file` imports.
 - **Sizing:** Aim for 5–15 nodes per diagram.
 
 **Verified Pipeline Lineage Example:**
 
-```mermaid
-flowchart LR
-    SRC[("raw.orders_feed")] --> SQL1["sql/01_stage_orders.sql"]
-    SQL1 --> STG[("stg.orders_dedup")]
-    STG -.->|"mode == incremental"| SQL2["sql/02_merge_daily.sql"]
-    STG -.->|"mode == full_refresh"| SQL3["sql/02_rebuild_all.sql"]
-    SQL2 --> OUT[("mart.orders_summary")]
-    SQL3 --> OUT
+```d2
+direction: right
+
+src: "raw.orders_feed" { shape: cylinder }
+sql1: "sql/01_stage_orders.sql"
+stg: "stg.orders_dedup" { shape: cylinder }
+sql2: "sql/02_merge_daily.sql"
+sql3: "sql/02_rebuild_all.sql"
+out: "mart.orders_summary" { shape: cylinder }
+
+src -> sql1 -> stg
+stg -> sql2: "mode == incremental" { style.stroke-dash: 3 }
+stg -> sql3: "mode == full_refresh" { style.stroke-dash: 3 }
+sql2 -> out
+sql3 -> out
 ```
 
 ---
@@ -335,5 +343,5 @@ flowchart LR
 - [ ] **Track A completeness:** Includes exact DAG IDs, Table Contracts (write mode, grain, partition/cluster), CTE flow, Jinja Producer → Consumer mapping, DQ gates, and backfill safety.
 - [ ] **Track B completeness:** Covers purpose, component map, exact launch commands, and customization hooks.
 - [ ] **Strict accuracy & attribution:** Short, verified excerpts with language tags and valid runtime `File Reference Base URL` blockquotes.
-- [ ] **Clean Mermaid:** 1–2 verified diagrams obeying Section 7 rules.
+- [ ] **Clean D2:** 1–2 verified ` ```d2 ` diagrams obeying Section 7 rules.
 - [ ] **Platform hygiene:** H1 matches catalog title, no inline source-file index, prose in runtime target language with untranslated identifiers.

@@ -3,7 +3,11 @@
 # Build argument for custom CA certificates directory (relative to build context)
 ARG CUSTOM_CERT_DIR="certs"
 
+FROM golang:1.24 AS d2-build
+RUN go install oss.terrastruct.com/d2@v0.7.0
+
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS base
+COPY --from=d2-build /go/bin/d2 /usr/local/bin/d2
 # Install curl for Docker health checks, ca-certificates for custom CA support, and git for partial clones / ls-files
 RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certificates git && rm -rf /var/lib/apt/lists/*
 

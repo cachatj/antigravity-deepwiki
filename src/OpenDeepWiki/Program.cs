@@ -12,6 +12,7 @@ using OpenDeepWiki.Services.Admin;
 using OpenDeepWiki.Services.Auth;
 using OpenDeepWiki.Services.Chat;
 using OpenDeepWiki.Services.Codemap;
+using OpenDeepWiki.Services.Diagrams;
 using OpenDeepWiki.Services.MindMap;
 using OpenDeepWiki.Services.OAuth;
 using OpenDeepWiki.Services.Organizations;
@@ -312,6 +313,7 @@ try
     // Register user profile service
     builder.Services.AddScoped<IUserProfileService, UserProfileService>();
 
+    builder.Services.AddSingleton<ID2RenderService, D2RenderService>();
     builder.Services.AddScoped<WikiHtmlExportService>();
 
     // Register Codemap & CodeViewer services

@@ -15,6 +15,7 @@ using OpenDeepWiki.Agents.Tools;
 using OpenDeepWiki.EFCore;
 using OpenDeepWiki.Entities;
 using OpenDeepWiki.Services.Chat;
+using OpenDeepWiki.Services.Diagrams;
 using OpenDeepWiki.Services.Prompts;
 using OpenDeepWiki.Services.Repositories;
 using ChatMessage = Microsoft.Extensions.AI.ChatMessage;
@@ -72,6 +73,7 @@ public class WikiGenerator : IWikiGenerator
     private readonly ILogger<WikiGenerator> _logger;
     private readonly IProcessingLogService _processingLogService;
     private readonly ISkillToolConverter _skillToolConverter;
+    private readonly ID2RenderService? _d2RenderService;
 
     // Use AsyncLocal for thread-safe repository ID tracking in concurrent scenarios
     private static readonly AsyncLocal<string?> _currentRepositoryId = new();
@@ -87,7 +89,8 @@ public class WikiGenerator : IWikiGenerator
         IContextFactory contextFactory,
         ILogger<WikiGenerator> logger,
         IProcessingLogService processingLogService,
-        ISkillToolConverter skillToolConverter)
+        ISkillToolConverter skillToolConverter,
+        ID2RenderService? d2RenderService = null)
     {
         _agentFactory = agentFactory ?? throw new ArgumentNullException(nameof(agentFactory));
         _promptPlugin = promptPlugin ?? throw new ArgumentNullException(nameof(promptPlugin));
@@ -97,6 +100,7 @@ public class WikiGenerator : IWikiGenerator
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _processingLogService = processingLogService ?? throw new ArgumentNullException(nameof(processingLogService));
         _skillToolConverter = skillToolConverter ?? throw new ArgumentNullException(nameof(skillToolConverter));
+        _d2RenderService = d2RenderService;
 
         _logger.LogDebug(
             "WikiGenerator initialized. CatalogModel: {CatalogModel}, ContentModel: {ContentModel}, MaxRetryAttempts: {MaxRetry}",
@@ -164,7 +168,7 @@ public class WikiGenerator : IWikiGenerator
 
             _logger.LogDebug("Initializing tools for mind map generation");
             var gitTool = new GitTool(workspace.WorkingDirectory);
-            var mindMapTool = new MindMapTool(_context, branchLanguage.Id);
+            var mindMapTool = new MindMapTool(_context, branchLanguage.Id, _d2RenderService);
             var tools = await BuildToolsAsync(
                 gitTool.GetTools().Concat(mindMapTool.GetTools()),
                 cancellationToken);
@@ -985,7 +989,7 @@ You MUST call the WriteCatalog tool with the complete catalog JSON. Do not finis
                 cancellationToken);
 
             var gitTool = new GitTool(workspace.WorkingDirectory);
-            var docTool = new DocTool(context, branchLanguage.Id, catalogPath, gitTool);
+            var docTool = new DocTool(context, branchLanguage.Id, catalogPath, gitTool, _d2RenderService);
             var existedBefore = await docTool.ExistsAsync(cancellationToken);
             if (existedBefore)
             {
@@ -1265,10 +1269,11 @@ When ready, **output the complete Markdown document directly as your final respo
             return null;
         }
 
+        var hasD2 = normalized.Contains("```d2", StringComparison.OrdinalIgnoreCase);
         var hasMermaid = normalized.Contains("```mermaid", StringComparison.OrdinalIgnoreCase);
         var hasHeadings = normalized.Split('\n').Any(line => line.TrimStart().StartsWith('#'));
 
-        if (!hasMermaid && !hasHeadings)
+        if (!hasD2 && !hasMermaid && !hasHeadings)
         {
             return null;
         }

@@ -13,6 +13,7 @@ import { useTheme } from "next-themes";
 import { slugifyHeading } from "@/lib/markdown";
 import { Check, Copy, X, Maximize2, ZoomIn, ZoomOut, RotateCcw } from "lucide-react";
 import mermaid from "mermaid";
+import { D2Block } from "@/components/repo/d2-diagram";
 
 interface MarkdownRendererProps {
   content: string;
@@ -518,7 +519,12 @@ export function MarkdownRenderer({ content }: MarkdownRendererProps) {
             const language = match ? match[1] : "";
             const codeString = String(children).replace(/\n$/, "");
             
-            // Handle mermaid charts
+            // Handle D2 diagrams
+            if (language === "d2") {
+              return <D2Block code={codeString} />;
+            }
+
+            // Handle mermaid charts (legacy fallback)
             if (language === "mermaid") {
               return <MermaidDiagram code={codeString} isDark={isDark} t={t} />;
             }

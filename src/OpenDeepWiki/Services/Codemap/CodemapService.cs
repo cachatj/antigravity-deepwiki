@@ -716,7 +716,7 @@ public sealed class CodemapService : ICodemapService
         var skeletonJson = JsonSerializer.Serialize(skeleton, SerializerOptions);
         var baseUserPrompt =
             $"User question: {question}\n\n<SKELETON>\n{skeletonJson}\n</SKELETON>\n\n" +
-            "Return ONLY a single JSON object containing the enriched `guide` and `mermaid` fields for every section.";
+            "Return ONLY a single JSON object containing the enriched `guide` and `d2` fields for every section.";
 
         Exception? lastException = null;
 
@@ -855,13 +855,15 @@ public sealed class CodemapService : ICodemapService
                 }
 
                 var guide = ReadString(secEl, "guide");
-                var mermaid = CleanMermaid(ReadString(secEl, "mermaid") ?? ReadString(secEl, "diagram"));
+                var d2 = CleanDiagramCode(ReadString(secEl, "d2") ?? ReadString(secEl, "diagram"));
+                var mermaid = CleanDiagramCode(ReadString(secEl, "mermaid"));
 
                 var section = new CodemapSection
                 {
                     Id = sectionId,
                     Title = ReadString(secEl, "title") ?? $"Section {sectionId}",
                     Guide = string.IsNullOrWhiteSpace(guide) ? null : guide.Trim(),
+                    D2 = string.IsNullOrWhiteSpace(d2) ? null : d2,
                     Mermaid = string.IsNullOrWhiteSpace(mermaid) ? null : mermaid,
                     Steps = []
                 };
@@ -1005,6 +1007,7 @@ public sealed class CodemapService : ICodemapService
                 Id = baseSec.Id,
                 Title = baseSec.Title,
                 Guide = !string.IsNullOrWhiteSpace(enrichedSec?.Guide) ? enrichedSec.Guide : baseSec.Guide,
+                D2 = !string.IsNullOrWhiteSpace(enrichedSec?.D2) ? enrichedSec.D2 : baseSec.D2,
                 Mermaid = !string.IsNullOrWhiteSpace(enrichedSec?.Mermaid) ? enrichedSec.Mermaid : baseSec.Mermaid,
                 Steps = baseSec.Steps
             });
@@ -1125,14 +1128,14 @@ public sealed class CodemapService : ICodemapService
         return null;
     }
 
-    private static string? CleanMermaid(string? mermaid)
+    private static string? CleanDiagramCode(string? diagram)
     {
-        if (string.IsNullOrWhiteSpace(mermaid))
+        if (string.IsNullOrWhiteSpace(diagram))
         {
             return null;
         }
 
-        var cleaned = StructuredOutputRepair.StripMarkdownFences(mermaid).Trim();
+        var cleaned = StructuredOutputRepair.StripMarkdownFences(diagram).Trim();
         return string.IsNullOrWhiteSpace(cleaned) ? null : cleaned;
     }
 
@@ -1284,7 +1287,7 @@ public sealed class CodemapService : ICodemapService
         <task>
         Given a codemap skeleton JSON in <SKELETON>, enrich EACH section with:
         - "guide": a concise prose guide (2-4 sentences) explaining what the section accomplishes and how its steps connect.
-        - "mermaid": a valid Mermaid diagram source string (e.g. "flowchart TD" or "sequenceDiagram") illustrating the flow of that section. Use ONLY raw Mermaid syntax — do NOT wrap it in ```mermaid fences. Quote node labels containing special characters like parentheses or brackets.
+        - "d2": a valid D2 diagram source string (https://d2lang.com) illustrating the flow of that section. Use ONLY raw D2 syntax — do NOT wrap it in ```d2 fences. Use `direction: right` or `direction: down`, quote labels containing spaces or special characters, use `shape: cylinder` for databases/tables and `shape: diamond` for decisions, and do NOT use external `icon: http...` URLs or `@file` imports.
         Preserve every section id exactly as given.
         </task>
 
@@ -1298,7 +1301,7 @@ public sealed class CodemapService : ICodemapService
               "id": "1",
               "title": "<same section title>",
               "guide": "<2-4 sentence prose explanation>",
-              "mermaid": "flowchart TD\n    A[\"Step 1\"] --> B[\"Step 2\"]"
+              "d2": "direction: right\nstep1: \"Step 1\"\nstep2: \"Step 2\"\nstep1 -> step2"
             }
           ]
         }

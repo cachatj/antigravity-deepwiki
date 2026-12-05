@@ -33,6 +33,7 @@ export interface CodemapSection {
   id: string;
   title: string;
   guide?: string;
+  d2?: string;
   mermaid?: string;
   steps: CodemapStep[];
 }
@@ -125,10 +126,11 @@ function normalizeSection(raw: unknown, index: number): CodemapSection | null {
   const id = typeof obj.id === "string" && obj.id ? obj.id : String(index + 1);
   const title = typeof obj.title === "string" ? obj.title : `Section ${id}`;
   const guide = typeof obj.guide === "string" && obj.guide ? obj.guide : undefined;
+  const d2 = typeof obj.d2 === "string" && obj.d2 ? obj.d2 : undefined;
   const mermaid =
     typeof obj.mermaid === "string" && obj.mermaid
       ? obj.mermaid
-      : typeof obj.diagram === "string" && obj.diagram
+      : !d2 && typeof obj.diagram === "string" && obj.diagram
         ? obj.diagram
         : undefined;
 
@@ -144,6 +146,7 @@ function normalizeSection(raw: unknown, index: number): CodemapSection | null {
     id,
     title,
     ...(guide !== undefined ? { guide } : {}),
+    ...(d2 !== undefined ? { d2 } : {}),
     ...(mermaid !== undefined ? { mermaid } : {}),
     steps,
   };
