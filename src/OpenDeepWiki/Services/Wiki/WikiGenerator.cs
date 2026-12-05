@@ -64,7 +64,8 @@ public class WikiGenerator : IWikiGenerator
 
     private readonly AgentFactory _agentFactory;
     private readonly IPromptPlugin _promptPlugin;
-    private readonly WikiGeneratorOptions _options;
+    private readonly IOptionsMonitor<WikiGeneratorOptions> _optionsMonitor;
+    private WikiGeneratorOptions _options => _optionsMonitor.CurrentValue;
     private readonly IContext _context;
     private readonly IContextFactory _contextFactory;
     private readonly ILogger<WikiGenerator> _logger;
@@ -80,7 +81,7 @@ public class WikiGenerator : IWikiGenerator
     public WikiGenerator(
         AgentFactory agentFactory,
         IPromptPlugin promptPlugin,
-        IOptions<WikiGeneratorOptions> options,
+        IOptionsMonitor<WikiGeneratorOptions> optionsMonitor,
         IContext context,
         IContextFactory contextFactory,
         ILogger<WikiGenerator> logger,
@@ -89,7 +90,7 @@ public class WikiGenerator : IWikiGenerator
     {
         _agentFactory = agentFactory ?? throw new ArgumentNullException(nameof(agentFactory));
         _promptPlugin = promptPlugin ?? throw new ArgumentNullException(nameof(promptPlugin));
-        _options = options?.Value ?? throw new ArgumentNullException(nameof(options));
+        _optionsMonitor = optionsMonitor ?? throw new ArgumentNullException(nameof(optionsMonitor));
         _context = context ?? throw new ArgumentNullException(nameof(context));
         _contextFactory = contextFactory ?? throw new ArgumentNullException(nameof(contextFactory));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));

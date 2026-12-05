@@ -71,12 +71,16 @@ public class AdminSettingsService : IAdminSettingsService
             }
             else
             {
+                var defaultMeta = SystemSettingDefaults.WikiGeneratorDefaults
+                    .FirstOrDefault(d => string.Equals(d.Key, request.Key, StringComparison.OrdinalIgnoreCase));
+
                 _context.SystemSettings.Add(new SystemSetting
                 {
                     Id = Guid.NewGuid().ToString(),
                     Key = request.Key,
                     Value = request.Value,
-                    Category = "general",
+                    Description = defaultMeta.Description,
+                    Category = !string.IsNullOrEmpty(defaultMeta.Category) ? defaultMeta.Category : "general",
                     CreatedAt = DateTime.UtcNow
                 });
             }

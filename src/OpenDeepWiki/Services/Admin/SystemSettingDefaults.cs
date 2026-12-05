@@ -177,25 +177,25 @@ public static class SystemSettingDefaults
         switch (key)
         {
             case "WIKI_CATALOG_MODEL":
-                options.CatalogModel = value;
+                options.CatalogModel = value.Trim();
                 break;
             case "WIKI_CATALOG_ENDPOINT":
-                options.CatalogEndpoint = value;
+                options.CatalogEndpoint = value.Trim();
                 break;
             case "WIKI_CATALOG_API_KEY":
-                options.CatalogApiKey = value;
+                options.CatalogApiKey = value.Trim();
                 break;
             case "WIKI_CATALOG_REQUEST_TYPE" when AgentFactory.TryParseRequestType(value) is { } catalogType:
                 options.CatalogRequestType = catalogType;
                 break;
             case "WIKI_CONTENT_MODEL":
-                options.ContentModel = value;
+                options.ContentModel = value.Trim();
                 break;
             case "WIKI_CONTENT_ENDPOINT":
-                options.ContentEndpoint = value;
+                options.ContentEndpoint = value.Trim();
                 break;
             case "WIKI_CONTENT_API_KEY":
-                options.ContentApiKey = value;
+                options.ContentApiKey = value.Trim();
                 break;
             case "WIKI_CONTENT_REQUEST_TYPE" when AgentFactory.TryParseRequestType(value) is { } contentType:
                 options.ContentRequestType = contentType;

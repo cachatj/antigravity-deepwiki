@@ -202,7 +202,7 @@ try
             }
 
             var catalogRequestType = builder.Configuration["WIKI_CATALOG_REQUEST_TYPE"];
-            if (Enum.TryParse<AiRequestType>(catalogRequestType, true, out var catalogParsed))
+            if (AgentFactory.TryParseRequestType(catalogRequestType) is { } catalogParsed)
             {
                 options.CatalogRequestType = catalogParsed;
             }
@@ -227,7 +227,7 @@ try
             }
 
             var contentRequestType = builder.Configuration["WIKI_CONTENT_REQUEST_TYPE"];
-            if (Enum.TryParse<AiRequestType>(contentRequestType, true, out var contentParsed))
+            if (AgentFactory.TryParseRequestType(contentRequestType) is { } contentParsed)
             {
                 options.ContentRequestType = contentParsed;
             }
@@ -409,10 +409,13 @@ try
     app.MapMcpProviderEndpoints();
     app.MapCodemapEndpoints();
 
-    // Initialize database (create default data)
+    // Initialize database (create default data) and apply persisted system settings
     using (var scope = app.Services.CreateScope())
     {
         await DbInitializer.InitializeAsync(scope.ServiceProvider);
+
+        var configManager = scope.ServiceProvider.GetRequiredService<IDynamicConfigManager>();
+        await configManager.RefreshWikiGeneratorOptionsAsync();
     }
 
     app.Run();

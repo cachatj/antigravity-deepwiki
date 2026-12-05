@@ -20,15 +20,18 @@ public interface IDynamicConfigManager
 public class DynamicConfigManager : IDynamicConfigManager
 {
     private readonly IOptionsMonitor<WikiGeneratorOptions> _optionsMonitor;
+    private readonly IOptions<WikiGeneratorOptions>? _options;
     private readonly IAdminSettingsService _settingsService;
     private readonly ILogger<DynamicConfigManager> _logger;
 
     public DynamicConfigManager(
         IOptionsMonitor<WikiGeneratorOptions> optionsMonitor,
         IAdminSettingsService settingsService,
-        ILogger<DynamicConfigManager> logger)
+        ILogger<DynamicConfigManager> logger,
+        IOptions<WikiGeneratorOptions>? options = null)
     {
         _optionsMonitor = optionsMonitor;
+        _options = options;
         _settingsService = settingsService;
         _logger = logger;
     }
@@ -40,19 +43,33 @@ public class DynamicConfigManager : IDynamicConfigManager
     {
         try
         {
-            // Get the current configuration
-            var currentOptions = _optionsMonitor.CurrentValue;
-            
-            // Get all AI-related system settings
-            var aiSettings = await _settingsService.GetSettingsAsync("ai");
-            
-            // Apply settings to the options object
-            foreach (var setting in aiSettings)
+            var targets = new List<WikiGeneratorOptions> { _optionsMonitor.CurrentValue };
+            if (_options?.Value != null && !ReferenceEquals(_options.Value, _optionsMonitor.CurrentValue))
             {
-                SystemSettingDefaults.ApplySettingToOption(currentOptions, setting.Key, setting.Value ?? string.Empty);
+                targets.Add(_options.Value);
             }
 
-            _logger.LogDebug("WikiGeneratorOptions configuration refreshed from system settings");
+            // Get all AI-related system settings
+            var aiSettings = await _settingsService.GetSettingsAsync("ai");
+
+            // Apply settings to every cached WikiGeneratorOptions instance (IOptionsMonitor and IOptions)
+            foreach (var target in targets)
+            {
+                foreach (var setting in aiSettings)
+                {
+                    SystemSettingDefaults.ApplySettingToOption(target, setting.Key, setting.Value ?? string.Empty);
+                }
+            }
+
+            var effective = _optionsMonitor.CurrentValue;
+            _logger.LogInformation(
+                "WikiGeneratorOptions configuration refreshed from system settings. CatalogRequestType: {CatalogRequestType}, CatalogModel: {CatalogModel}, CatalogEndpoint: {CatalogEndpoint}, ContentRequestType: {ContentRequestType}, ContentModel: {ContentModel}, ContentEndpoint: {ContentEndpoint}",
+                effective.CatalogRequestType,
+                effective.CatalogModel,
+                effective.CatalogEndpoint,
+                effective.ContentRequestType,
+                effective.ContentModel,
+                effective.ContentEndpoint);
         }
         catch (Exception ex)
         {

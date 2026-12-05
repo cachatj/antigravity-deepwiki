@@ -17,10 +17,10 @@ namespace OpenDeepWiki.Services.Repositories;
 public class RepositoryProcessingWorker(
     IServiceScopeFactory scopeFactory,
     ILogger<RepositoryProcessingWorker> logger,
-    IOptions<WikiGeneratorOptions> wikiOptions) : BackgroundService
+    IOptionsMonitor<WikiGeneratorOptions> wikiOptions) : BackgroundService
 {
     private static readonly TimeSpan PollingInterval = TimeSpan.FromSeconds(30);
-    private readonly WikiGeneratorOptions _wikiOptions = wikiOptions.Value;
+    private WikiGeneratorOptions _wikiOptions => wikiOptions.CurrentValue;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
