@@ -46,24 +46,24 @@ services:
       # Wiki generator config — Catalog generation (LM Studio)
       - WIKI_CATALOG_REQUEST_TYPE=LMStudio
       - WIKI_CATALOG_ENDPOINT=http://192.168.194.164:1234/v1
-      - WIKI_CATALOG_MODEL=wizardcoder-33b-v1.1
+      - WIKI_CATALOG_MODEL=google/gemma-4-e4b
       - WIKI_CATALOG_API_KEY=
 
       # Wiki generator config — Content generation (LM Studio)
       - WIKI_CONTENT_REQUEST_TYPE=LMStudio
       - WIKI_CONTENT_ENDPOINT=http://192.168.194.164:1234/v1
-      - WIKI_CONTENT_MODEL=wizardcoder-33b-v1.1
+      - WIKI_CONTENT_MODEL=google/gemma-4-e4b
       - WIKI_CONTENT_API_KEY=
 
       # -----------------------------------------------------------------------
       # Optional: Google Gemini configuration (replace the AI blocks above)
       # -----------------------------------------------------------------------
-      # - WIKI_CATALOG_MODEL=gemini-4-neon
-      # - WIKI_CATALOG_API_KEY=${GOOGLE_API_KEY}
-      # - WIKI_CATALOG_REQUEST_TYPE=Gemini
-      # - WIKI_CONTENT_MODEL=gemini-4-neon
-      # - WIKI_CONTENT_API_KEY=${GOOGLE_API_KEY}
-      # - WIKI_CONTENT_REQUEST_TYPE=Gemini
+      - WIKI_CATALOG_MODEL=gemini-4-neon
+      - WIKI_CATALOG_API_KEY=${GOOGLE_API_KEY}
+      - WIKI_CATALOG_REQUEST_TYPE=Gemini
+      - WIKI_CONTENT_MODEL=gemini-4-neon
+      - WIKI_CONTENT_API_KEY=${GOOGLE_API_KEY}
+      - WIKI_CONTENT_REQUEST_TYPE=Gemini
 
       # -----------------------------------------------------------------------
       # Optional: Local LM Studio configuration for Chat (replace CHAT_* above)
@@ -78,6 +78,11 @@ services:
       # Wiki parallel generation count (default: 5)
       # Gemini paid tier 2 allows ~3M input tokens/min; 10 parallel agents blew through it.
       - WIKI_PARALLEL_COUNT=3
+
+      # Per-request network timeout for OpenAI-compatible clients (SDK default is only 100s).
+      # LM Studio default: 900s. Raise for big local models / long contexts.
+      # - LMSTUDIO_NETWORK_TIMEOUT_SECONDS=900
+      # - AI_NETWORK_TIMEOUT_SECONDS=300
 
       # Language support (English only)
       - WIKI_LANGUAGES=en

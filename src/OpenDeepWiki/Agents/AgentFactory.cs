@@ -69,10 +69,31 @@ namespace OpenDeepWiki.Agents
         private static HttpClient CreateHttpClient(ILoggerFactory? loggerFactory = null)
         {
             var handler = new LoggingHttpHandler(loggerFactory?.CreateLogger<LoggingHttpHandler>());
+            // The per-request limit is enforced by OpenAIClientOptions.NetworkTimeout (see ResolveNetworkTimeout);
+            // HttpClient.Timeout would otherwise cap whole streamed responses, so leave it unbounded.
             return new HttpClient(handler)
             {
-                Timeout = TimeSpan.FromSeconds(300)
+                Timeout = System.Threading.Timeout.InfiniteTimeSpan
             };
+        }
+
+        /// <summary>
+        /// Per-request network timeout for OpenAI-compatible clients. The SDK default is 100s, which is
+        /// far too short for local models (LM Studio queues concurrent requests and prompt processing of
+        /// large contexts can take minutes before the first token). For streaming responses this bounds
+        /// time-to-first-byte and each subsequent read.
+        /// Override with AI_NETWORK_TIMEOUT_SECONDS (all providers) or LMSTUDIO_NETWORK_TIMEOUT_SECONDS.
+        /// </summary>
+        public static TimeSpan ResolveNetworkTimeout(AiRequestType requestType)
+        {
+            static int? Read(string name) =>
+                int.TryParse(Environment.GetEnvironmentVariable(name), out var v) && v > 0 ? v : null;
+
+            var seconds = requestType == AiRequestType.LMStudio
+                ? Read("LMSTUDIO_NETWORK_TIMEOUT_SECONDS") ?? Read("AI_NETWORK_TIMEOUT_SECONDS") ?? 900
+                : Read("AI_NETWORK_TIMEOUT_SECONDS") ?? 300;
+
+            return TimeSpan.FromSeconds(seconds);
         }
 
         /// <summary>
@@ -142,6 +163,7 @@ namespace OpenDeepWiki.Agents
                 var lmStudioOptions = new OpenAIClientOptions
                 {
                     Endpoint = new Uri(endpoint),
+                    NetworkTimeout = ResolveNetworkTimeout(AiRequestType.LMStudio),
                     Transport = new System.ClientModel.Primitives.HttpClientPipelineTransport(httpClient)
                 };
 
@@ -160,6 +182,7 @@ namespace OpenDeepWiki.Agents
                 var clientOptions = new OpenAIClientOptions
                 {
                     Endpoint = new Uri(option.Endpoint ?? DefaultOpenAiEndpoint),
+                    NetworkTimeout = ResolveNetworkTimeout(requestType),
                     Transport = new System.ClientModel.Primitives.HttpClientPipelineTransport(httpClient)
                 };
 
@@ -174,6 +197,7 @@ namespace OpenDeepWiki.Agents
             var fallbackOptions = new OpenAIClientOptions
             {
                 Endpoint = new Uri(option.Endpoint ?? DefaultOpenAiEndpoint),
+                NetworkTimeout = ResolveNetworkTimeout(requestType),
                 Transport = new System.ClientModel.Primitives.HttpClientPipelineTransport(httpClient)
             };
 

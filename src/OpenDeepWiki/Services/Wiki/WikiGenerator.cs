@@ -1,4 +1,4 @@
-﻿using System.Collections.Concurrent;
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -538,18 +538,23 @@ You MUST call the WriteCatalog tool with the complete catalog JSON. Do not finis
                     $"[Error] [{item.Path}] Document generation timed out after {_options.DocumentGenerationTimeoutMinutes}m for {docLabel} (exhausted {maxPageAttempts} attempt(s))",
                     ct);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException ex)
             {
-                // Timeout occurred
+                // Either the per-document timeout fired, or the underlying HTTP request hit its
+                // network timeout (e.g. OpenAI SDK NetworkTimeout) on the final attempt.
                 Interlocked.Increment(ref failCount);
                 completionStatus = "timeout";
                 shouldLogCompletion = true;
-                _logger.LogError(
-                    "Document generation timed out after {Timeout} minutes. Path: {Path}, Title: {Title}, Repository: {Org}/{Repo}",
-                    _options.DocumentGenerationTimeoutMinutes, item.Path, item.Title, workspace.Organization, workspace.RepositoryName);
+                var docTimeoutHit = pageStopwatch.Elapsed >= TimeSpan.FromMinutes(_options.DocumentGenerationTimeoutMinutes);
+                var reason = docTimeoutHit
+                    ? $"document timeout of {_options.DocumentGenerationTimeoutMinutes}m reached"
+                    : $"request timed out ({ProcessingLogFormatter.FormatExceptionSummary(ex)})";
+                _logger.LogError(ex,
+                    "Document generation timed out: {Reason}. Path: {Path}, Title: {Title}, Repository: {Org}/{Repo}",
+                    reason, item.Path, item.Title, workspace.Organization, workspace.RepositoryName);
                 await LogProcessingAsync(
                     ProcessingStep.Content,
-                    $"[Error] [{item.Path}] Document generation timed out after {_options.DocumentGenerationTimeoutMinutes}m for {docLabel} (exhausted {maxPageAttempts} attempt(s))",
+                    $"[Error] [{item.Path}] Document generation timed out for {docLabel} after {ProcessingLogFormatter.FormatDuration(pageStopwatch.Elapsed)} - {reason} (exhausted {maxPageAttempts} attempt(s))",
                     ct);
             }
             catch (Exception ex)
