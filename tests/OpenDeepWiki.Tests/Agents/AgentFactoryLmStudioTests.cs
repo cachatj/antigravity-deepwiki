@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
 using OpenDeepWiki.Agents;
@@ -260,6 +261,129 @@ public class AgentFactoryLmStudioTests
         Assert.False(hadAuthHeader);
         Assert.Contains("google/gemma-4-e4b", result.Models);
         Assert.Contains("qwen2.5-coder-7b-instruct", result.Models);
+    }
+
+    [Fact]
+    public void CreateChatClientInternal_LmStudio_PropagatesNetworkTimeoutToPipeline()
+    {
+        var chatClient = AgentFactory.CreateChatClientInternal(
+            "google/gemma-4-e4b",
+            new AiRequestOptions
+            {
+                RequestType = AiRequestType.LMStudio,
+                Endpoint = "http://127.0.0.1:1234",
+                ApiKey = ""
+            });
+
+        var innerChatClient = Microsoft.Extensions.AI.ChatClientExtensions.GetService<OpenAI.Chat.ChatClient>(chatClient);
+        Assert.NotNull(innerChatClient);
+
+        using var msg = innerChatClient!.Pipeline.CreateMessage();
+        var expected = AgentFactory.ResolveNetworkTimeout(AiRequestType.LMStudio);
+        Assert.Equal(expected, msg.NetworkTimeout);
+    }
+
+    [Fact]
+    public async Task OpenAiStreaming_UsesConfiguredNetworkTimeoutNotDefault100s()
+    {
+        var handler = new DelayedHttpMessageHandler(TimeSpan.FromSeconds(2));
+        using var httpClient = new HttpClient(handler)
+        {
+            Timeout = Timeout.InfiniteTimeSpan
+        };
+        var options = new OpenAI.OpenAIClientOptions
+        {
+            Endpoint = new Uri("http://127.0.0.1:1234/v1"),
+            NetworkTimeout = TimeSpan.FromMilliseconds(250),
+            Transport = new System.ClientModel.Primitives.HttpClientPipelineTransport(httpClient)
+        };
+        var client = new OpenAI.OpenAIClient(new System.ClientModel.ApiKeyCredential("lm-studio"), options)
+            .GetChatClient("test-model")
+            .AsIChatClient();
+
+        var ex = await Assert.ThrowsAsync<AggregateException>(async () =>
+        {
+            await foreach (var _ in client.GetStreamingResponseAsync([new Microsoft.Extensions.AI.ChatMessage(Microsoft.Extensions.AI.ChatRole.User, "hi")]))
+            {
+            }
+        });
+
+        Assert.Contains("0:00:00.25", ex.ToString());
+    }
+
+    [Fact]
+    public async Task OpenAiStreaming_SlowSseBodyRead_UsesConfiguredNetworkTimeout()
+    {
+        var handler = new SlowSseBodyHttpMessageHandler(TimeSpan.FromSeconds(2));
+        using var httpClient = new HttpClient(handler)
+        {
+            Timeout = Timeout.InfiniteTimeSpan
+        };
+        var options = new OpenAI.OpenAIClientOptions
+        {
+            Endpoint = new Uri("http://127.0.0.1:1234/v1"),
+            NetworkTimeout = TimeSpan.FromMilliseconds(250),
+            Transport = new System.ClientModel.Primitives.HttpClientPipelineTransport(httpClient)
+        };
+        var client = new OpenAI.OpenAIClient(new System.ClientModel.ApiKeyCredential("lm-studio"), options)
+            .GetChatClient("test-model")
+            .AsIChatClient();
+
+        var ex = await Assert.ThrowsAnyAsync<Exception>(async () =>
+        {
+            await foreach (var _ in client.GetStreamingResponseAsync([new Microsoft.Extensions.AI.ChatMessage(Microsoft.Extensions.AI.ChatRole.User, "hi")]))
+            {
+            }
+        });
+
+        Assert.Contains("0:00:00.25", ex.ToString());
+    }
+
+    private sealed class SlowSseBodyHttpMessageHandler(TimeSpan chunkDelay) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            var response = new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StreamContent(new DelayedReadStream(chunkDelay))
+            };
+            response.Content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("text/event-stream");
+            return Task.FromResult(response);
+        }
+    }
+
+    private sealed class DelayedReadStream(TimeSpan delay) : Stream
+    {
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override int Read(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            await Task.Delay(delay, cancellationToken);
+            return 0;
+        }
+        public override Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+            => ReadAsync(buffer.AsMemory(offset, count), cancellationToken).AsTask();
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+    }
+
+    private sealed class DelayedHttpMessageHandler(TimeSpan delay) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            await Task.Delay(delay, cancellationToken);
+            return new HttpResponseMessage(HttpStatusCode.OK);
+        }
     }
 
     private sealed class StubHttpMessageHandler(Func<HttpRequestMessage, HttpResponseMessage> responder)
