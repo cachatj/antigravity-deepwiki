@@ -1,0 +1,53 @@
+{
+  "$schema": "https://mintlify.com/docs.json",
+  "theme": "mint",
+  "name": "Antigravity DeepWiki",
+  "colors": {
+    "primary": "#2563EB",
+    "light": "#60A5FA",
+    "dark": "#1D4ED8"
+  },
+  "navigation": {
+    "groups": [
+      {
+        "group": "Get started",
+        "pages": [
+          "guide/introduction",
+          "guide/quickstart"
+        ]
+      },
+      {
+        "group": "Configure",
+        "pages": [
+          "guide/configuration",
+          "guide/ai-providers"
+        ]
+      },
+      {
+        "group": "Use your wiki",
+        "pages": [
+          "guide/export",
+          "guide/mcp-server"
+        ]
+      },
+      {
+        "group": "Reference",
+        "pages": [
+          "guide/architecture",
+          "guide/api-overview"
+        ]
+      }
+    ]
+  },
+  "navbar": {
+    "primary": {
+      "type": "github",
+      "href": "https://github.com/cachatj/antigravity-deepwiki"
+    }
+  },
+  "footer": {
+    "socials": {
+      "github": "https://github.com/cachatj/antigravity-deepwiki"
+    }
+  }
+}

@@ -1,0 +1,154 @@
+---
+title: "API overview"
+description: "The Antigravity DeepWiki REST API: authentication, repository submission, wiki content, export, chat and admin endpoints."
+---
+
+The API listens on port `8080`. The web app reaches it through its `/api/*` proxy, so the same paths also work on port `3000`. The examples on this page call the API directly at `http://localhost:8080`.
+
+<Note>
+When `ASPNETCORE_ENVIRONMENT` is `Development`, the API also serves an OpenAPI document and an interactive Scalar reference at `/v1/scalar`. The default `compose.yaml` runs in `Production`, which turns both off.
+</Note>
+
+## Authentication
+
+`POST /api/auth/login` takes an email and password and returns a JWT access token:
+
+```bash
+curl -X POST http://localhost:8080/api/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"email": "you@example.com", "password": "your-password"}'
+```
+
+The token is in `data.accessToken`. Send it on later requests as `Authorization: Bearer <token>`.
+
+Most endpoints work without a token in this build:
+
+- Every `/api/admin` endpoint allows anonymous access, to match the web app's sign-in bypass.
+- Endpoints that need a user ID fall back to the default admin account when the request has no token.
+- A few endpoints still require a token: export, user profile (`/api/user`), chat apps (`/api/v1/apps`), organizations, `GET /api/auth/me`, and creating or revoking chat shares.
+
+See [Security](/guide/quickstart#security) before you expose the API.
+
+## Repositories
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `POST` | `/api/v1/repositories/submit` | Queue a repository for wiki generation. |
+| `GET` | `/api/v1/repositories/list` | List repositories. Supports `keyword`, `status`, `language`, `isPublic`, `page`, `pageSize`, `sortBy` and `sortOrder`. |
+| `GET` | `/api/v1/repositories/branches` | List the branches of a Git URL (`gitUrl` query parameter) from its Git platform. |
+| `POST` | `/api/v1/repositories/regenerate` | Regenerate a repository's wiki. |
+| `POST` | `/api/v1/repositories/visibility` | Change whether a repository is public. |
+| `POST` | `/api/v1/repositories/assign` | Assign a repository to a department. |
+| `DELETE` | `/api/v1/repositories/{id}` | Delete a repository. |
+
+The submit request body:
+
+```json
+{
+  "gitUrl": "https://github.com/owner/repo.git",
+  "orgName": "owner",
+  "repoName": "repo",
+  "branchName": "main",
+  "languageCode": "en",
+  "isPublic": true,
+  "authAccount": null,
+  "authPassword": null
+}
+```
+
+Set `authAccount` and `authPassword` for private repositories. A private repository (`isPublic: false`) without credentials is rejected. Submitting the same Git URL and branch twice is also rejected.
+
+## Wiki content
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `GET` | `/api/v1/repos/{owner}/{repo}/branches` | Branches and languages that have a wiki. |
+| `GET` | `/api/v1/repos/{owner}/{repo}/tree` | The wiki's table of contents. Accepts `branch` and `lang`. |
+| `GET` | `/api/v1/repos/{owner}/{repo}/docs/{slug}` | One wiki page. Accepts `branch` and `lang`. |
+| `GET` | `/api/v1/repos/{owner}/{repo}/mindmap` | The repository's mind map. |
+| `GET` | `/api/v1/repos/{owner}/{repo}/file` | Read one source file. Requires `path`, accepts `branch`. Returns the path, content and detected encoding. Binary files and paths outside the repository are rejected with `400 Bad Request`. |
+| `POST` | `/api/v1/repos/{owner}/{repo}/codemap` | Generate a codemap for a question. See [Codemaps](#codemaps). |
+| `GET` | `/api/v1/repos/{owner}/{repo}/processing-logs` | Generation progress logs. |
+| `GET` | `/api/v1/repos/{owner}/{repo}/check` | Check whether a repository exists on its Git platform. |
+| `GET` | `/api/v1/repos/{owner}/{repo}/export` | Download the wiki as an HTML site. See [Export a wiki](/guide/export). |
+| `GET` | `/api/v1/wiki/{org}/{repo}/catalog` | The catalog for the default branch and language. |
+| `GET` | `/api/v1/wiki/{org}/{repo}/doc/{path}` | One page from the default branch and language. |
+
+## Codemaps
+
+`POST /api/v1/repos/{owner}/{repo}/codemap` answers a question about a repository with a codemap: numbered sections of steps, each citing real files and line ranges. The web app shows codemaps at `/<owner>/<repo>/codemap`.
+
+```json
+{
+  "question": "How does a submitted repository get processed?",
+  "branch": "main",
+  "language": "en"
+}
+```
+
+`question` is required. `branch` and `language` are optional. The response streams `application/x-ndjson`: one JSON event per line. `phase` events report progress, a `codemap` event carries the result and a `done` event ends the stream. Errors arrive as an `error` event in the stream.
+
+The API generates codemaps with the default active model configuration from the admin panel. Without one, it uses the `WIKI_CONTENT_*` settings.
+
+## Incremental updates
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `POST` | `/api/v1/repositories/{repositoryId}/branches/{branchId}/incremental-update` | Trigger an incremental update for a branch. |
+| `GET` | `/api/v1/incremental-updates/{taskId}` | Get the status of an update task. |
+| `POST` | `/api/v1/incremental-updates/{taskId}/retry` | Retry a failed update task. |
+
+## Chat
+
+| Path prefix | Description |
+| --- | --- |
+| `/api/v1/chat` | The chat assistant: configuration, available models, streaming responses (`POST /api/v1/chat/stream`) and shared conversations. See [Deep Research](#deep-research). |
+| `/api/v1/embed` | Configuration and streaming chat for the embeddable assistant. |
+| `/api/v1/apps` | Chat apps with their own keys, statistics and logs. |
+| `/api/chat/webhook` | Incoming webhooks for Slack, Feishu, QQ, WeChat and other chat platforms. |
+| `/api/chat/admin` | Chat platform provider configuration and message queue management. |
+
+### Deep Research
+
+`POST /api/v1/chat/stream` accepts two optional fields that turn on the chat assistant's structured, multi-step Deep Research mode:
+
+| Field | Description |
+| --- | --- |
+| `mode` | `standard` (default) or `deep_research`. Any other value is treated as `standard`. |
+| `researchIteration` | The 1-based research iteration. Values are clamped to 1 through 5. |
+
+In Deep Research mode, the stream includes `research_stage` metadata for the current iteration. To advance to the next iteration, send the message `Continue the research` with the next `researchIteration`. A research topic runs for at most 5 iterations. The web app's chat panel handles this for you.
+
+## Users and organizations
+
+| Path prefix | Description |
+| --- | --- |
+| `/api/auth` | Login, registration and the current user. |
+| `/api/oauth` | OAuth sign-in with GitHub and Gitee. |
+| `/api/user` | Profile, password and user settings. |
+| `/api/organizations` | The current user's departments and their repositories. |
+| `/api/v1/bookmarks` | Bookmarked repositories. |
+| `/api/v1/subscriptions` | Repository subscriptions. |
+| `/api/v1/recommendations` | Repository recommendations, popular repositories and languages. |
+
+## Admin
+
+Admin endpoints live under `/api/admin`:
+
+| Path prefix | Description |
+| --- | --- |
+| `/api/admin/statistics` | Dashboard, token usage and MCP usage statistics. |
+| `/api/admin/repositories` | Manage repositories, regenerate wikis, edit page content and sync statistics. |
+| `/api/admin/users`, `/api/admin/roles`, `/api/admin/departments` | Manage users, roles and departments. |
+| `/api/admin/settings` | Read and update system settings, including the `WIKI_*` settings. |
+| `/api/admin/tools` | Manage MCP configurations, skills and model configurations (`/mcps`, `/skills`, `/models`). `POST /api/admin/tools/models/test-connection` lists the models an endpoint serves, and `GET /api/admin/tools/lmstudio/models?endpoint=...` does the same for LM Studio. |
+| `/api/admin/chat-assistant` | Chat assistant configuration. |
+| `/api/admin/mcp-providers` | MCP providers and MCP usage logs. |
+
+## System and MCP
+
+| Method | Path | Description |
+| --- | --- | --- |
+| `GET` | `/api/system/version` | Version information. Docker Compose uses it as the health check. |
+| `GET` | `/api/mcp-providers` | Public list of active MCP providers. |
+| `*` | `/api/mcp/{owner}/{repo}` | The [MCP server](/guide/mcp-server) for one repository. |

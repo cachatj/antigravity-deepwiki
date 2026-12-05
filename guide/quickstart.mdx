@@ -1,0 +1,130 @@
+---
+title: "Quickstart"
+description: "Run Antigravity DeepWiki with Docker Compose, add your API keys and generate a wiki for your first repository."
+---
+
+This guide runs the API and web app locally with Docker Compose and generates a wiki for one repository.
+
+## Prerequisites
+
+- Docker with the Compose plugin (`docker compose`) or the standalone `docker-compose`.
+- `make`, if you want to use the Makefile shortcuts.
+- Node.js and npm, if you use `make build`. That target runs `npm install` and `npm run build` in `web/` on your machine before it builds the images.
+- A Google Gemini API key for wiki generation. The default `compose.yaml` also passes an Anthropic API key to the chat features. To run without cloud keys, use [LM Studio](/guide/ai-providers#use-lm-studio) instead.
+
+## Run the stack
+
+<Steps>
+  <Step title="Clone the repository">
+    ```bash
+    git clone https://github.com/cachatj/antigravity-deepwiki.git
+    cd antigravity-deepwiki
+    ```
+  </Step>
+  <Step title="Create a .env file">
+    Copy the example file to `.env` in the repository root. Docker Compose reads `.env` to fill in `${...}` values in `compose.yaml`, and the `opendeepwiki` service also loads it with `env_file`, so the file must exist.
+
+    ```bash
+    cp .env.example .env
+    ```
+
+    Then fill in your keys:
+
+    ```bash .env
+    GOOGLE_API_KEY=your-gemini-api-key
+    CLAUDE_API_KEY=your-anthropic-api-key
+    ```
+
+    `.env.example` also has commented-out examples for OpenAI and for local models with LM Studio. See [AI providers](/guide/ai-providers).
+
+    `compose.yaml` passes `GOOGLE_API_KEY` to `WIKI_CATALOG_API_KEY` and `WIKI_CONTENT_API_KEY`, and `CLAUDE_API_KEY` to `CHAT_API_KEY`. `.env` files are listed in `.gitignore`, so your keys stay out of Git.
+  </Step>
+  <Step title="Review compose.yaml">
+    Open `compose.yaml` and check the `opendeepwiki` service:
+
+    - Under `volumes`, remove or replace the host-path mounts that point at directories on the maintainer's machine. Keep the `opendeepwiki-data:/data` named volume, which stores the SQLite database and cloned repositories.
+    - Set your own JWT signing key. See [Security](#security) below.
+    - Values under `environment` override the same names in `.env`. To change a model or provider, edit `compose.yaml` itself. See [Configuration](/guide/configuration).
+  </Step>
+  <Step title="Build and start the services">
+    ```bash
+    make
+    ```
+
+    `make` with no target runs `make build` and then `make up`. Without `make`, build and start the services with Docker Compose directly:
+
+    ```bash
+    docker compose up -d --build
+    ```
+
+    The `web` service waits until the API passes its health check, which calls `GET /api/system/version`. The first start can take a minute.
+  </Step>
+  <Step title="Check that the API is up">
+    ```bash
+    curl http://localhost:8080/api/system/version
+    ```
+
+    A healthy API returns a JSON body with `"success": true` and the version.
+  </Step>
+  <Step title="Open the web app">
+    Go to `http://localhost:3000`.
+  </Step>
+</Steps>
+
+To deploy on Kubernetes instead, see [Kubernetes with Helm](/guide/configuration#kubernetes-with-helm).
+
+## Generate your first wiki
+
+On the home page, open the repository submission form and enter:
+
+- **Git URL**: an HTTPS URL such as `https://github.com/owner/repo.git`, or the path of a directory mounted into the API container (see below).
+- **Branch**: the branch to document.
+- **Language**: the wiki's primary language. This build offers English (`en`).
+- **Credentials**: an account and password or token, only for private repositories.
+
+The form derives the owner and repository name from the URL. The API queues the repository, and a background worker picks up pending repositories every 30 seconds. It clones the repository into `REPOSITORIES_DIRECTORY` (`/data` in Docker), generates the catalog, then writes the pages. Follow progress in the web app or in the logs:
+
+```bash
+make logs
+```
+
+When generation finishes, the wiki is available at `http://localhost:3000/<owner>/<repo>`.
+
+### Use a local directory
+
+The API can document a directory without cloning it. Mount the directory into the `opendeepwiki` service, read-only:
+
+```yaml compose.yaml
+services:
+  opendeepwiki:
+    volumes:
+      - opendeepwiki-data:/data
+      - /path/on/your/machine/my-project:/my-project:ro
+```
+
+Restart the stack, then submit `/my-project` (or `file:///my-project`) as the Git URL. The API uses an absolute path that exists inside the container as-is. If the directory contains a `.git` folder, the API records the current commit. For a single-segment path like `/my-project`, the web app uses `local` as the owner, so the wiki appears at `/local/my-project`.
+
+## Makefile targets
+
+| Target | What it runs |
+| --- | --- |
+| `make` / `make all` | `make build`, then `make up` |
+| `make build` | Builds `web/` with npm on your machine, then `docker compose build` |
+| `make build-backend` | Builds only the `opendeepwiki` image |
+| `make up` | `docker compose up -d` |
+| `make down` | `docker compose down` |
+| `make restart` | `make down`, then `make up` |
+| `make dev` | `docker compose up` in the foreground, with logs |
+| `make dev-backend` / `make dev-web` | Starts only the API or only the web service |
+| `make logs` | `docker compose logs -f` |
+| `make clean` | `docker compose down --rmi all --volumes --remove-orphans`. This deletes the data volume, including the database. |
+| `make build-arm` / `make build-amd` | Builds the images with `--build-arg ARCH=arm64` or `ARCH=amd64` |
+
+## Security
+
+This build is set up for a single user on a local machine. Before you expose it on a network:
+
+- **Sign-in is bypassed.** The web app always treats you as a local admin, and the API maps every `/api/admin` endpoint with anonymous access. Anyone who can reach port `3000` or `8080` can change settings and delete repositories. Keep both ports on `localhost` or behind your own access control.
+- **Set your own JWT signing key.** The API reads `Jwt:SecretKey` from `appsettings.json` first and only falls back to `JWT_SECRET_KEY` when that setting is empty. Because `appsettings.json` ships with a placeholder key, set `Jwt__SecretKey` in the `opendeepwiki` environment to a long random value of your own.
+- **Change the default admin password.** On first start, the API creates a default admin account with a well-known password. Reset it to a password of your own on the admin users page (`/admin/users`).
+- **Private repository credentials are stored in plain text** in the database. Use a read-only token with the narrowest scope you can.

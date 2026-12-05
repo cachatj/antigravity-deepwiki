@@ -1,0 +1,112 @@
+---
+title: "AI providers"
+description: "Configure Google Gemini, LM Studio, OpenAI, Azure OpenAI, Anthropic or any OpenAI-compatible endpoint for wiki generation and chat in Antigravity DeepWiki."
+---
+
+Every AI call in the API goes through one of two clients, chosen by the request type you set:
+
+- **Gemini** uses the native Google Gen AI client. It needs only an API key and a model name, and ignores any endpoint.
+- **Every other request type**, including `LMStudio`, uses an OpenAI-compatible chat completions client pointed at the endpoint you set.
+
+## Request types
+
+Set a request type with `WIKI_CATALOG_REQUEST_TYPE`, `WIKI_CONTENT_REQUEST_TYPE`, `WIKI_TRANSLATION_REQUEST_TYPE` or `CHAT_REQUEST_TYPE`. Values are case-insensitive, and `google` is accepted as an alias for `Gemini`.
+
+| Value | Client | Notes |
+| --- | --- | --- |
+| `Gemini` | Google Gen AI | Default for all wiki generation steps. When the model name is empty, the API uses `gemini-2.5-flash`. |
+| `OpenAI` | OpenAI-compatible | Default for `CHAT_REQUEST_TYPE` when it's unset. |
+| `AzureOpenAI` | OpenAI-compatible | Set the endpoint to your Azure OpenAI base URL. |
+| `Anthropic` | OpenAI-compatible | Set the endpoint to an OpenAI-compatible base URL for Anthropic. |
+| `OpenAIResponses` | OpenAI-compatible | Uses the same chat completions client as `OpenAI`. |
+| `LMStudio` | OpenAI-compatible | A local LM Studio server. See [Use LM Studio](#use-lm-studio). |
+
+For every type except `LMStudio`, an empty endpoint falls back to `ENDPOINT`, then to `https://api.openai.com/v1`. The OpenAI-compatible client appends the chat completions path to the endpoint, so set a base URL such as `https://api.openai.com/v1`, not a full request path.
+
+## Use Gemini (default)
+
+The default `compose.yaml` generates wikis with Gemini. Set `GOOGLE_API_KEY` in `.env`, and `compose.yaml` passes it to both steps:
+
+```yaml compose.yaml
+services:
+  opendeepwiki:
+    environment:
+      - WIKI_CATALOG_MODEL=gemini-2.5-flash
+      - WIKI_CATALOG_API_KEY=${GOOGLE_API_KEY}
+      - WIKI_CATALOG_REQUEST_TYPE=Gemini
+      - WIKI_CONTENT_MODEL=gemini-2.5-flash
+      - WIKI_CONTENT_API_KEY=${GOOGLE_API_KEY}
+      - WIKI_CONTENT_REQUEST_TYPE=Gemini
+      - WIKI_PARALLEL_COUNT=3
+```
+
+The Gemini client sends prompts as system instructions and keeps Gemini's thought signatures across tool calls, which Gemini 3 models require. When Gemini stops for a reason other than a normal finish, such as `SAFETY`, `MAX_TOKENS` or `MALFORMED_FUNCTION_CALL`, the API logs the reason instead of returning an empty page. Check `make logs` if pages come back empty.
+
+Each content agent reads many files, so parallel agents use a lot of input tokens per minute. If you hit Gemini rate limits, lower `WIKI_PARALLEL_COUNT`.
+
+## Use LM Studio
+
+The `LMStudio` request type runs wiki generation and chat against models served by [LM Studio](https://lmstudio.ai) on your own machine. Start LM Studio's local server and load a model first.
+
+`compose.yaml` includes a commented-out LM Studio block. To use it, comment out the Gemini and Anthropic settings and uncomment the LM Studio ones:
+
+```yaml compose.yaml
+services:
+  opendeepwiki:
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      - CHAT_REQUEST_TYPE=LMStudio
+      - ENDPOINT=http://host.docker.internal:1234/v1
+      - CHAT_API_KEY=
+      - WIKI_CATALOG_REQUEST_TYPE=LMStudio
+      - WIKI_CATALOG_ENDPOINT=http://host.docker.internal:1234/v1
+      - WIKI_CATALOG_MODEL=google/gemma-4-e4b
+      - WIKI_CATALOG_API_KEY=
+      - WIKI_CONTENT_REQUEST_TYPE=LMStudio
+      - WIKI_CONTENT_ENDPOINT=http://host.docker.internal:1234/v1
+      - WIKI_CONTENT_MODEL=google/gemma-4-e4b
+      - WIKI_CONTENT_API_KEY=
+```
+
+- **Endpoint.** Inside Docker, use `http://host.docker.internal:1234/v1`. The `extra_hosts` entry, already in `compose.yaml`, lets the container reach your host. When you run the API directly on your machine, use `http://127.0.0.1:1234/v1`. If the endpoint doesn't end in `/v1`, the API appends it. When a step's endpoint is empty, the API uses `LMSTUDIO_ENDPOINT` if it's set, otherwise `http://127.0.0.1:1234/v1`.
+- **Model.** Use the model identifier LM Studio shows for the loaded model. When the model name is empty, the API uses `google/gemma-4-e4b`.
+- **API key.** LM Studio doesn't require authentication by default, so you can leave the keys empty. If you turned on authentication in LM Studio, set the keys to your LM Studio token.
+
+`.env.example` has the same settings for both setups, Docker and running on your machine.
+
+### Discover LM Studio models in the admin panel
+
+When you pick `LMStudio` as the provider of a model configuration on the admin models page (`/admin/tools/models`), or as a request type on the admin settings page, the page can test the connection and list the models LM Studio has loaded. The API calls `<endpoint>/models` with a 10-second timeout and reports an error if LM Studio isn't reachable or asks for a key. If you leave the API key blank when you edit an existing LM Studio model configuration, the API keeps the stored key.
+
+## Use an OpenAI-compatible provider
+
+To generate wikis with OpenAI, set the request type, model, endpoint and key for each step:
+
+```yaml compose.yaml
+services:
+  opendeepwiki:
+    environment:
+      - WIKI_CATALOG_MODEL=your-catalog-model
+      - WIKI_CATALOG_REQUEST_TYPE=OpenAI
+      - WIKI_CATALOG_ENDPOINT=https://api.openai.com/v1
+      - WIKI_CATALOG_API_KEY=${OPENAI_API_KEY}
+      - WIKI_CONTENT_MODEL=your-content-model
+      - WIKI_CONTENT_REQUEST_TYPE=OpenAI
+      - WIKI_CONTENT_ENDPOINT=https://api.openai.com/v1
+      - WIKI_CONTENT_API_KEY=${OPENAI_API_KEY}
+```
+
+Then add `OPENAI_API_KEY` to `.env`. The same pattern works for any service that exposes an OpenAI-compatible chat completions API, including self-hosted model servers: set the request type to `OpenAI` and the endpoint to the server's base URL.
+
+## Mix providers
+
+Because each step has its own settings, you can use a fast, low-cost model for the catalog and a stronger model for page content, or send them to different providers. Translation inherits the content step's model, endpoint and key unless you set the `WIKI_TRANSLATION_*` variables.
+
+## Chat assistant models
+
+The chat assistant in the web app uses model configurations you manage in the admin panel, not the `WIKI_*` variables. A model configuration's provider can be `OpenAI`, `OpenAIResponses`, `Anthropic` or `AzureOpenAI`. Any other value, including `Gemini` and `LMStudio`, is treated as `OpenAI` and sent to the model configuration's endpoint. Empty keys and endpoints on a model configuration fall back to `CHAT_API_KEY` and `ENDPOINT`.
+
+The MCP `SearchDoc` tool also uses an active model configuration to summarize search results. See [MCP server](/guide/mcp-server).
+
+See [Configuration](/guide/configuration) for the full list of variables.
