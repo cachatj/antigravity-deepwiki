@@ -76,7 +76,7 @@ ListFiles("**/*dag*.py", maxResults=100)
 ListFiles("**/*.sql*", maxResults=100)
 ListFiles("**/*.j2", maxResults=100)
 ListFiles("**/*config*", maxResults=50)
-Grep("DAG\\(|@dag|BigQueryInsertJobOperator|dag_run\\.conf|params\\.|Variable\\.get|\\{% if", "**/*.{py,sql,j2,jinja,json,yaml}")
+Grep("DAG\(|@dag|BigQueryInsertJobOperator|dag_run\.conf|params\.|Variable\.get|\{% if", "**/*.{py,sql,j2,jinja,json,yaml}")
 
 # Python App / Tool discovery
 ListFiles("src/**/*", maxResults=100)

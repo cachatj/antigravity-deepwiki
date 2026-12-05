@@ -63,12 +63,12 @@ ListFiles("**/*.sql*", maxResults=100)
 ListFiles("**/*.j2", maxResults=100)
 ListFiles("**/*.jinja*", maxResults=100)
 ListFiles("**/*config*", maxResults=50)
-Grep("DAG\\(|@dag|BigQueryInsertJobOperator|BigQueryHook|bigquery\\.Client", "**/*.py")
+Grep("DAG\(|@dag|BigQueryInsertJobOperator|BigQueryHook|bigquery\.Client", "**/*.py")
 
 # Check for Python App / Tool signals
 ListFiles("src/**/*", maxResults=100)
 ListFiles("**/*.py", maxResults=100)
-Grep("if __name__|FastAPI|click\\.command|argparse|typer", "**/*.py")
+Grep("if __name__|FastAPI|click\.command|argparse|typer", "**/*.py")
 ```
 
 Read the README, primary entry points (DAG definitions or `main.py`/`cli.py`),
@@ -82,11 +82,11 @@ pipeline configs, `.env.example`, `Makefile`).
 Discover DAGs, `TaskGroup`s, SQL/Jinja files, orchestration links, and runtime parameters:
 
 ```text
-Grep("DAG\\(|@dag|dag_id|TaskGroup|@task_group", "**/*.py")
-Grep("BigQuery\\w*Operator|BigQueryHook|template_searchpath|user_defined_macros|\\.sql", "**/*.py")
-Grep("dag_run\\.conf|params\\.|Variable\\.get|run\\.config", "**/*.{py,sql,j2,jinja}")
+Grep("DAG\(|@dag|dag_id|TaskGroup|@task_group", "**/*.py")
+Grep("BigQuery\w*Operator|BigQueryHook|template_searchpath|user_defined_macros|\.sql", "**/*.py")
+Grep("dag_run\.conf|params\.|Variable\.get|run\.config", "**/*.{py,sql,j2,jinja}")
 Grep("TriggerDagRunOperator|ExternalTaskSensor|Dataset|Asset|outlets|schedule", "**/*.py")
-Grep("\\{% macro|\\{% import|\\{% include", "**/*.{sql,j2,jinja}")
+Grep("\{% macro|\{% import|\{% include", "**/*.{sql,j2,jinja}")
 ```
 
 Read each DAG file to determine true execution order (task dependencies `>>`,
@@ -132,7 +132,7 @@ would run or debug on its own—usually one DAG.
 ```text
 ListFiles("**/*.py", maxResults=100)
 ReadFile("pyproject.toml")
-Grep("if __name__|argparse|click\\.command|typer|FastAPI|Flask", "**/*.py")
+Grep("if __name__|argparse|click\.command|typer|FastAPI|Flask", "**/*.py")
 ```
 
 **Catalog Shape (App / Tool) — aim for 4 to 6 pages total:**
@@ -190,7 +190,7 @@ Before calling `WriteCatalog`, verify:
 | `ListFiles(glob, maxResults)` | `ListFiles("**/*dag*.py", 100)` | Use targeted globs; repeat if truncated |
 | `ReadFile(path)` | `ReadFile("dags/main_dag.py")` | Read entry points, DAGs, and configs first |
 | `ReadFiles(paths)` | `ReadFiles(["dags/a.py", "config/pipeline.yaml"])` | Batch-read several files in one call |
-| `Grep(pattern, glob)` | `Grep("DAG\\(|@dag|dag_id", "**/*.py")` | Trace DAGs, SQL refs, macros, and configs |
+| `Grep(pattern, glob)` | `Grep("DAG\(|@dag|dag_id", "**/*.py")` | Trace DAGs, SQL refs, macros, and configs |
 | `WriteCatalog(json)` | Final output | Must be called at the end |
 
 ---

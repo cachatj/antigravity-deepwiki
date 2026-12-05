@@ -1070,7 +1070,17 @@ Pattern Examples:
             // Avoid RegexOptions.Compiled on one-shot model-supplied search patterns
             var regexOptions = caseSensitive ? RegexOptions.None : RegexOptions.IgnoreCase;
 
-            var regex = new Regex(pattern, regexOptions, TimeSpan.FromSeconds(5));
+            Regex regex;
+            try
+            {
+                regex = new Regex(pattern, regexOptions, TimeSpan.FromSeconds(5));
+            }
+            catch (ArgumentException) when (pattern.Contains(@"\\", StringComparison.Ordinal))
+            {
+                // Models frequently copy double-escaped regexes from prompt examples (e.g. DAG\\( or \\{%).
+                var unescapedPattern = pattern.Replace(@"\\", @"\", StringComparison.Ordinal);
+                regex = new Regex(unescapedPattern, regexOptions, TimeSpan.FromSeconds(5));
+            }
             var results = new ConcurrentBag<GrepResult>();
             var resultCount = 0;
 
