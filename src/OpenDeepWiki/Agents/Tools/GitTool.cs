@@ -1,6 +1,7 @@
-﻿using System.Collections.Concurrent;
+using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.AI;
 
@@ -114,15 +115,18 @@ public class GitTool
     }
 
     /// <summary>
-    /// Enumerates files matching a glob pattern.
-    /// Supports *, **, and ? wildcards.
+    /// Enumerates files matching one or more glob patterns.
+    /// Supports *, **, ?, {a,b} brace alternation, and comma/semicolon-separated patterns.
     /// Automatically filters out files matching .gitignore rules.
     /// </summary>
-    /// <param name="glob">Glob pattern (e.g., "*.cs", "**/*.json", "src/**/*.ts")</param>
+    /// <param name="glob">Glob pattern or comma-separated glob patterns (e.g., "*.cs", "**/*.json", "**/*.sql,**/*.py")</param>
     /// <returns>Enumerable of matching file paths (full paths)</returns>
     private IEnumerable<string> EnumerateFilesWithGlob(string? glob)
     {
-        var globRegex = string.IsNullOrWhiteSpace(glob) ? null : GlobToRegex(glob);
+        var patterns = ParseGlobPatterns(glob);
+        var globRegexes = patterns.Count == 0
+            ? null
+            : patterns.Select(GlobToRegex).ToArray();
 
         var directoriesToProcess = new Queue<string>();
         directoriesToProcess.Enqueue(_workingDirectory);
@@ -160,7 +164,7 @@ public class GitTool
                 var relativePath = GetRelativePath(file);
                 if (!IsIgnoredByGitIgnore(relativePath) && !IsHiddenPath(file))
                 {
-                    if (globRegex == null || globRegex.IsMatch(relativePath))
+                    if (globRegexes == null || globRegexes.Any(r => r.IsMatch(relativePath)))
                     {
                         yield return file;
                     }
@@ -170,13 +174,107 @@ public class GitTool
     }
 
     /// <summary>
-    /// Converts a glob pattern to a regex pattern.
-    /// Supports: * (any chars except /), ** (any chars including /), ? (single char)
+    /// Splits a glob argument into individual normalized patterns.
+    /// Handles comma/semicolon-separated patterns (respecting {a,b} brace groups),
+    /// JSON-encoded string arrays (e.g. '["**/*.sql", "**/*.py"]'), and stray surrounding quotes.
     /// </summary>
-    private static Regex GlobToRegex(string glob)
+    internal static List<string> ParseGlobPatterns(string? glob)
+    {
+        var result = new List<string>();
+        if (string.IsNullOrWhiteSpace(glob))
+        {
+            return result;
+        }
+
+        var trimmed = glob.Trim();
+
+        // Handle JSON-encoded array string if a model serialized an array into a string
+        if (trimmed.Length >= 2 && trimmed[0] == '[' && trimmed[^1] == ']')
+        {
+            try
+            {
+                var deserialized = JsonSerializer.Deserialize<string[]>(trimmed);
+                if (deserialized != null)
+                {
+                    foreach (var item in deserialized)
+                    {
+                        AddCleanedGlobPattern(item, result);
+                    }
+                    return result;
+                }
+            }
+            catch (JsonException)
+            {
+                // Not a valid JSON array — fall through to standard pattern splitting
+            }
+        }
+
+        // Split on top-level commas or semicolons (ignoring commas inside {...} brace groups)
+        var current = new StringBuilder();
+        var braceDepth = 0;
+        foreach (var c in trimmed)
+        {
+            if (c == '{')
+            {
+                braceDepth++;
+                current.Append(c);
+            }
+            else if (c == '}')
+            {
+                if (braceDepth > 0) braceDepth--;
+                current.Append(c);
+            }
+            else if ((c == ',' || c == ';') && braceDepth == 0)
+            {
+                AddCleanedGlobPattern(current.ToString(), result);
+                current.Clear();
+            }
+            else
+            {
+                current.Append(c);
+            }
+        }
+
+        AddCleanedGlobPattern(current.ToString(), result);
+        return result;
+    }
+
+    private static void AddCleanedGlobPattern(string? raw, List<string> target)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return;
+        }
+
+        var cleaned = raw.Trim();
+        // Strip matching surrounding single or double quotes (e.g. "'**/*.sql*'" -> "**/*.sql*")
+        while (cleaned.Length >= 2 &&
+               ((cleaned[0] == '\'' && cleaned[^1] == '\'') ||
+                (cleaned[0] == '"' && cleaned[^1] == '"')))
+        {
+            cleaned = cleaned[1..^1].Trim();
+        }
+
+        if (!string.IsNullOrEmpty(cleaned))
+        {
+            target.Add(cleaned);
+        }
+    }
+
+    /// <summary>
+    /// Converts a glob pattern to a regex pattern.
+    /// Supports: * (any chars except /), ** (any chars including /), ? (single char), {a,b} alternation.
+    /// </summary>
+    internal static Regex GlobToRegex(string glob)
     {
         var pattern = new StringBuilder("^");
+        AppendGlobFragmentToRegex(glob, pattern);
+        pattern.Append('$');
+        return new Regex(pattern.ToString(), RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    }
 
+    private static void AppendGlobFragmentToRegex(string glob, StringBuilder pattern)
+    {
         for (int i = 0; i < glob.Length; i++)
         {
             var c = glob[i];
@@ -204,12 +302,31 @@ public class GitTool
                 case '?':
                     pattern.Append("[^/\\\\]");
                     break;
+                case '{':
+                    var closeIndex = FindMatchingBrace(glob, i);
+                    if (closeIndex > i + 1)
+                    {
+                        var inner = glob.Substring(i + 1, closeIndex - i - 1);
+                        var alternatives = SplitBraceAlternatives(inner);
+                        pattern.Append("(?:");
+                        for (int a = 0; a < alternatives.Count; a++)
+                        {
+                            if (a > 0) pattern.Append('|');
+                            AppendGlobFragmentToRegex(alternatives[a], pattern);
+                        }
+                        pattern.Append(')');
+                        i = closeIndex;
+                    }
+                    else
+                    {
+                        pattern.Append("\\{");
+                    }
+                    break;
                 case '.':
                 case '(':
                 case ')':
                 case '[':
                 case ']':
-                case '{':
                 case '}':
                 case '+':
                 case '^':
@@ -226,9 +343,52 @@ public class GitTool
                     break;
             }
         }
+    }
 
-        pattern.Append('$');
-        return new Regex(pattern.ToString(), RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    private static int FindMatchingBrace(string s, int openIndex)
+    {
+        var depth = 0;
+        for (int i = openIndex; i < s.Length; i++)
+        {
+            if (s[i] == '{') depth++;
+            else if (s[i] == '}')
+            {
+                depth--;
+                if (depth == 0) return i;
+            }
+        }
+        return -1;
+    }
+
+    private static List<string> SplitBraceAlternatives(string inner)
+    {
+        var result = new List<string>();
+        var current = new StringBuilder();
+        var depth = 0;
+        foreach (var c in inner)
+        {
+            if (c == '{')
+            {
+                depth++;
+                current.Append(c);
+            }
+            else if (c == '}')
+            {
+                if (depth > 0) depth--;
+                current.Append(c);
+            }
+            else if (c == ',' && depth == 0)
+            {
+                result.Add(current.ToString());
+                current.Clear();
+            }
+            else
+            {
+                current.Append(c);
+            }
+        }
+        result.Add(current.ToString());
+        return result;
     }
 
     /// <summary>
@@ -715,7 +875,7 @@ Pattern Examples:
     public async Task<GrepResult[]> GrepAsync(
         [Description("The regex pattern to search for in file contents. Supports full regex syntax.")]
         string pattern,
-        [Description("Glob pattern to filter files (e.g., '*.cs', '*.ts', '**/*.json'). Default: all files")]
+        [Description("Glob pattern string to filter files (e.g., \"*.cs\", \"**/*.{sql,py}\", or comma-separated \"**/*.sql,**/*.py\"). Must be a string, not an array. Default: all files")]
         string? glob = null,
         [Description("Whether the search is case sensitive. Default: false")]
         bool caseSensitive = false,
@@ -970,7 +1130,7 @@ Glob Examples:
 - List JSON configs: glob='**/*.json'
 - Single char wildcard: glob='file?.txt'")]
     public async Task<string[]> ListFilesAsync(
-        [Description("Glob pattern (e.g., '*.cs', 'src/**/*.ts', '**/*.json'). Default: all files")]
+        [Description("Glob pattern string (e.g., \"*.cs\", \"src/**/*.ts\", \"**/*.{sql,py}\", or comma-separated \"**/*.sql,**/*.py\"). Must be a string, not an array. Default: all files")]
         string? glob = null,
         [Description("Maximum number of files to return. Default: 50. Use higher values (100-200) for comprehensive discovery.")]
         int maxResults = 50,

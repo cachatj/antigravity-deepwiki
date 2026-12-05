@@ -191,8 +191,9 @@ public static class AgentRunner
                 {
                     if (toolMap.TryGetValue(fc.Name, out var func))
                     {
+                        var normalizedArgs = ToolArgumentNormalizer.Normalize(func, fc.Arguments);
                         result = await func.InvokeAsync(
-                            fc.Arguments != null ? new AIFunctionArguments(fc.Arguments) : null, 
+                            normalizedArgs != null ? new AIFunctionArguments(normalizedArgs) : null,
                             cancellationToken);
                     }
                     else
